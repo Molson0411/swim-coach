@@ -36,11 +36,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const config = getEcpayConfig();
     const merchantTradeNo = generateMerchantTradeNo();
-    const returnUrl = process.env.ECPAY_RETURN_URL;
+    const returnUrl = process.env.ECPAY_RETURN_URL || "https://your-ngrok-domain.ngrok-free.app/api/payment/webhook";
     const orderResultUrl = process.env.ECPAY_ORDER_RESULT_URL || "http://localhost:3001/api/payment/order-result";
-    if (!returnUrl) {
-      throw new Error("ECPAY_RETURN_URL is not configured.");
-    }
 
     const params: EcpayParams = {
       MerchantID: config.merchantId,

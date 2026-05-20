@@ -48,7 +48,9 @@ app.all("/api/payment/webhook", (req, res, next) => {
 
 app.post("/api/payment/order-result", (_req, res) => {
   console.log("[支付導回] 收到綠界瀏覽器轉址訊號，準備將用戶導回前端主站");
-  res.redirect(302, process.env.ECPAY_ORDER_RESULT_FRONTEND_URL || "http://localhost:3000");
+  const frontendUrl = process.env.ECPAY_ORDER_RESULT_FRONTEND_URL || "http://localhost:3000";
+  console.log("[支付導回] Redirect target:", frontendUrl);
+  res.redirect(302, frontendUrl);
 });
 
 app.post("/api/files/start-upload", async (req, res) => {

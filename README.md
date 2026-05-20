@@ -972,3 +972,12 @@ npm.cmd run lint
 - Added explicit logs for Firebase Admin initialization, upgrade preparation, successful Firestore writes, missing UID, and write failures.
 - Changed paid-notification write failures to return `0|Error` with HTTP 500 so Firestore permission/configuration failures are visible instead of being swallowed.
 - Verification: `npm.cmd run lint` passed. `npm.cmd run build` passed.
+
+## 2026-05-20 Vercel and GitHub Pages Payment Deployment Prep
+
+- Updated ECPay checkout URL generation so `ReturnURL` reads `ECPAY_RETURN_URL` first and falls back to a local/ngrok-style webhook URL.
+- Kept `OrderResultURL` environment-driven through `ECPAY_ORDER_RESULT_URL`, with the local relay route fallback at `http://localhost:3001/api/payment/order-result`.
+- Updated the browser POST relay in `server/index.ts` to resolve its redirect target from `ECPAY_ORDER_RESULT_FRONTEND_URL` before falling back to `http://localhost:3000`.
+- Changed the frontend checkout API client to use `VITE_API_BASE_URL` for deployed GitHub Pages builds, with `http://localhost:3001` only as the Vite dev fallback.
+- Added `.env.production.example` covering Vercel backend secrets and GitHub Pages build variables.
+- Verification: `npm.cmd run lint` passed. `npm.cmd run build` passed.
