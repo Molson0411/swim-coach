@@ -981,3 +981,10 @@ npm.cmd run lint
 - Changed the frontend checkout API client to use `VITE_API_BASE_URL` for deployed GitHub Pages builds, with `http://localhost:3001` only as the Vite dev fallback.
 - Added `.env.production.example` covering Vercel backend secrets and GitHub Pages build variables.
 - Verification: `npm.cmd run lint` passed. `npm.cmd run build` passed.
+
+## 2026-05-20 Production Checkout API URL Guard
+
+- Hardened `src/services/payment.ts` so the checkout fetch always uses the resolved API base URL instead of any hard-coded checkout endpoint.
+- Added a runtime resolver that uses `VITE_API_BASE_URL` first, allows `http://localhost:3001` only when the current browser page is also local, and blocks localhost API URLs on deployed GitHub Pages.
+- Added a clear production error when `VITE_API_BASE_URL` is missing or misconfigured for the deployed checkout flow.
+- Verification: `npm.cmd run lint` passed. `npm.cmd run build` passed.
