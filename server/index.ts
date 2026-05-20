@@ -22,10 +22,11 @@ app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (origin && isAllowedOrigin(origin)) {
     res.header("Access-Control-Allow-Origin", origin);
-    res.header("Vary", "Origin");
   }
-  res.header("Access-Control-Allow-Methods", "GET,POST,PATCH,OPTIONS");
-  res.header("Access-Control-Allow-Headers", "Authorization,Content-Type");
+  res.header("Vary", "Origin");
+  res.header("Access-Control-Allow-Methods", "GET,OPTIONS,PATCH,DELETE,POST,PUT");
+  res.header("Access-Control-Allow-Headers", "Authorization,Content-Type,X-Requested-With");
+  res.header("Access-Control-Max-Age", "86400");
   if (req.method === "OPTIONS") {
     res.sendStatus(204);
     return;
@@ -183,10 +184,7 @@ app.listen(port, () => {
 });
 
 function isAllowedOrigin(origin: string) {
-  const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const allowedOrigins = getAllowedOrigins();
 
   if (allowedOrigins.includes(origin)) {
     return true;
@@ -196,4 +194,11 @@ function isAllowedOrigin(origin: string) {
     || /^http:\/\/localhost:\d+$/.test(origin)
     || /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
     || /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin);
+}
+
+function getAllowedOrigins() {
+  return (process.env.ALLOWED_ORIGINS || "https://molson0411.github.io")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
 }

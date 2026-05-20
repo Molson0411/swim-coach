@@ -988,3 +988,11 @@ npm.cmd run lint
 - Added a runtime resolver that uses `VITE_API_BASE_URL` first, allows `http://localhost:3001` only when the current browser page is also local, and blocks localhost API URLs on deployed GitHub Pages.
 - Added a clear production error when `VITE_API_BASE_URL` is missing or misconfigured for the deployed checkout flow.
 - Verification: `npm.cmd run lint` passed. `npm.cmd run build` passed.
+
+## 2026-05-20 Multi-Origin CORS Hardening
+
+- Updated `api/cors.ts` so Vercel Serverless handlers parse `ALLOWED_ORIGINS` as a comma-separated allow-list and dynamically echo the matching request origin.
+- Kept `https://molson0411.github.io` as the default fallback origin when `ALLOWED_ORIGINS` is not configured.
+- Updated the local Express CORS middleware in `server/index.ts` to use the same multi-origin parsing while preserving localhost, `127.0.0.1`, and LAN development origins.
+- Strengthened OPTIONS preflight responses with `GET,OPTIONS,PATCH,DELETE,POST,PUT`, `Authorization,Content-Type,X-Requested-With`, `Vary: Origin`, and `Access-Control-Max-Age`.
+- Verification: `npm.cmd run lint` passed. `npm.cmd run build` passed.

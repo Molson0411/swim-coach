@@ -12,11 +12,11 @@ const ALLOWED_HEADERS = [
 ].join(",");
 
 export function setCorsHeaders(req: VercelRequest, res: VercelResponse) {
-  const origin = req.headers.origin;
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
 
-  if (typeof origin === "string" && isAllowedOrigin(origin)) {
+  if (origin && isAllowedOrigin(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
-  } else {
+  } else if (!origin) {
     res.setHeader("Access-Control-Allow-Origin", DEFAULT_ALLOWED_ORIGINS[0]);
   }
 
@@ -38,13 +38,7 @@ export function handleCorsPreflight(req: VercelRequest, res: VercelResponse) {
 }
 
 function isAllowedOrigin(origin: string) {
-  const allowedOrigins = [
-    ...DEFAULT_ALLOWED_ORIGINS,
-    ...(process.env.ALLOWED_ORIGINS || "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean),
-  ];
+  const allowedOrigins = getAllowedOrigins();
 
   if (allowedOrigins.includes(origin)) {
     return true;
@@ -53,4 +47,11 @@ function isAllowedOrigin(origin: string) {
   return /^http:\/\/localhost:\d+$/.test(origin)
     || /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
     || /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin);
+}
+
+function getAllowedOrigins() {
+  return (process.env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS.join(","))
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
 }
