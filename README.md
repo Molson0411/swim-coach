@@ -996,3 +996,39 @@ npm.cmd run lint
 - Updated the local Express CORS middleware in `server/index.ts` to use the same multi-origin parsing while preserving localhost, `127.0.0.1`, and LAN development origins.
 - Strengthened OPTIONS preflight responses with `GET,OPTIONS,PATCH,DELETE,POST,PUT`, `Authorization,Content-Type,X-Requested-With`, `Vary: Origin`, and `Access-Control-Max-Age`.
 - Verification: `npm.cmd run lint` passed. `npm.cmd run build` passed.
+
+
+## 2026-12-21 Bug Fixes and PMC13625447 Vision-Language Kinematic Profiling
+
+### 網站問題修復
+- **多網域 CORS 與 API Base URL 修復**：
+  - `api/cors.ts` 與 `server/index.ts` 將 `https://swim-coach-five.vercel.app`、`https://swim-coach-main.vercel.app`、`https://swim-coach.vercel.app` 與 `https://molson0411.github.io` 納入預設白名單，並改為「合併」`ALLOWED_ORIGINS` 環境變數而非覆蓋預設清單。
+  - 統一 `api/analyze.ts`、`api/files/start-upload.ts`、`api/reports/[id]/status.ts` 共用 `api/cors.ts`。
+  - 新增 `src/services/apiBase.ts`：當網站部署於 `*.vercel.app` 且 `VITE_API_BASE_URL` 指向舊的 `*.vercel.app` 網域或未設定時，自動改用同網域 `/api/...`，徹底解決跨網域 `OPTIONS` 預檢被擋的 `Failed to fetch` 問題。
+- **Vercel `/admin/reviews` SPA 路由修復**：移除 `vercel.json` 內衝突的單一來源 CORS 標頭，並新增非 `/api/` 路徑 rewrite 至 `/index.html`。
+- **模式 A 上傳與預覽修復**：
+  - `<input type="file">` 補齊 `accept="video/mp4,video/quicktime,video/webm,video/*"`，新增 200MB 前端大小限制與 `URL.revokeObjectURL` 釋放。
+  - 修正 `<video controls>` 包覆於點擊上傳容器內的冒泡問題，改由獨立「更換影片」按鈕觸發檔案選擇器。
+  - 將「上傳影片」標示與前端檢核改為必填，上傳失敗不再以無影片狀態硬呼叫 `/api/analyze`。
+- **生理檔案彈窗陷阱修復**：`AthleteProfileModal` 新增右上角關閉（X）與「稍後設定」按鈕；移除登入後自動強制彈窗；未登入點擊模式 B 改以 Toast 提示登入。
+- **報告顯示、Markdown 與 UI 優化**：
+  - 新增 `index.html` 正確中文 `<title>`（`SwimFlow AI｜AI 游泳動作診斷與科學訓練系統`）與 `lang="zh-Hant"`。
+  - 模式 A 報告補回 `impression`（核心診斷結論）；移除 `finding.analysis` 與中文練習標題的強制 `uppercase`。
+  - 模式 A / B 報告、行事曆摘要與後台 `AdminReviewDashboard` 全面改用 `RichReportText` 安全渲染 `**bold**` 與條列式 Markdown。
+  - 報告 ID 改為確定性雜湊（或真實 Firestore ID 前 6 碼），並修正 `Mode A` 與 `ID:` 間距。
+  - `missingData` 後端與前端皆轉為繁體中文說明。
+  - 移除行事曆硬編碼英文 Mock 資料；`Coach Connect` 的 Instagram 與 Email 改為可點擊連結；頁尾 `Methodology`、`Expert Database`、`Privacy` 改為可開啟說明彈窗。
+  - `AdminReviewDashboard` 影片改用 `preload="none"` 避免同時預載造成 `net::ERR_ABORTED`。
+  - 修復 `lib/firebase-admin.ts` UTF-8 亂碼錯誤訊息；`src/services/gemini.ts` 管理員狀態更新 API 與 Pro/Admin 免扣額度檢查分離。
+  - 寫入 Firestore `reports` 前遞迴移除 `undefined` 欄位，避免巢狀物件報錯。
+
+### PMC13625447 論文技術整合
+- 新增 `utils/kinematics.ts` 運動學計算引擎：
+  - Eq. 6：**4 點泳池平面 Homography 透視轉換**（8×8 DLT 高斯消去法）。
+  - Eq. 7：**瞬時速度計算** $V_t = \sqrt{(X_t-X_{t-1})^2+(Y_t-Y_{t-1})^2} / \Delta t$。
+  - Eq. 8：**EMA 指數移動平均平滑** $\bar{V}_t = \gamma V_t + (1-\gamma)\bar{V}_{t-1}$。
+  - 支援固定鏡頭 4 點標定、移動鏡頭快速距離標記，以及模式 B 多趟分段自動轉換。
+  - 序列化輸出 `[KINEMATIC_STREAM]` 結構化特徵供 LLM 判讀速度衰減 $\Delta V$ 與划水週期漂移 $\Delta T$。
+- 新增 `src/components/KinematicProfilerPanel.tsx`（模式 A 選填 2D 泳池標定與階段標記工具）與 `src/components/KinematicReportSection.tsx`（Recharts `Vt` vs `V̄t` 雙線速度曲線圖、指標卡、階段／配速／疲勞三維診斷與水花遮擋備註）。
+- 更新 `api/analyze.ts` 與 `server/gemini.ts`：加入 `kinematicDiagnostics` schema、抗水花遮擋「頭－軀幹結構軸線錨定」提示詞、出發／穩態／轉身階段切分與序列化運動學診斷。
+- 更新 `cors.json` 加入 `https://swim-coach-five.vercel.app` 等來源。

@@ -14,7 +14,9 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { getAdminDb, getAdminStorageBucket } from "../lib/firebase-admin.js";
 import { FINA_BASE_TIMES, type FinaEvent, type FinaGender } from "../utils/finaBaseTimes.js";
+import { computeLapKinematicProfile, type KinematicSummary } from "../utils/kinematics.js";
 import { parseTimeToSeconds } from "../utils/timeParser.js";
+import { handleCorsPreflight, setCorsHeaders } from "./cors.js";
 
 type AnalysisMode = "A" | "B";
 
@@ -53,6 +55,14 @@ type AnalysisReport = {
     mainSet: string;
     coolDown: string;
   };
+  kinematicDiagnostics?: {
+    phaseAnalysis: string;
+    pacingStrategy: string;
+    fatigueAssessment: string;
+    occlusionNote?: string | null;
+    estimatedStrokeRate?: string | null;
+  } | null;
+  kinematicProfile?: KinematicSummary | null;
   growthAdvice: string;
   missingData?: string[];
 };
@@ -78,6 +88,7 @@ type AnalyzeInputs = {
   gender?: "Male" | "Female" | "M" | "F" | "";
   age?: number;
   historicalFindings?: string[];
+  kinematicProfile?: KinematicSummary | null;
   raceEntries?: {
     event: string;
     time: string;
@@ -163,6 +174,18 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
         drills: { type: Type.STRING },
         mainSet: { type: Type.STRING },
         coolDown: { type: Type.STRING },
+      },
+    },
+    kinematicDiagnostics: {
+      type: Type.OBJECT,
+      nullable: true,
+      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment"],
+      properties: {
+        phaseAnalysis: { type: Type.STRING },
+        pacingStrategy: { type: Type.STRING },
+        fatigueAssessment: { type: Type.STRING },
+        occlusionNote: { type: Type.STRING, nullable: true },
+        estimatedStrokeRate: { type: Type.STRING, nullable: true },
       },
     },
     growthAdvice: { type: Type.STRING },
@@ -373,6 +396,33 @@ const MODE_B_HIGHLIGHTING_PROMPT = `【關鍵字標記準則 (Highlighting Strat
 【證據優先原則】
 標記數據時，僅可標記本次輸入、後端計算結果或歷史紀錄中確實存在的真實數據。若某項數據為 null 或未提供，請用自然語氣描述限制，不要發明數字，也不要使用硬性資料不足模板句。`;
 
+const PMC_VISION_LANGUAGE_MODE_A_PROMPT = `【PMC13625447 視覺-語言運動學診斷架構 (Splash-Robust Vision-Language Kinematic Profiling)】
+請結合本論文的「抗水花遮擋特徵鎖定」、「時空階段切分」與「序列化運動學診斷」三項核心技術，產出結構化欄位 kinematicDiagnostics：
+
+1. 抗水花遮擋視覺錨定 (Splash-Occlusion Structural Anchoring)：
+   - 當水面出現劇烈白浪、泡沫、反光或折射遮擋四肢邊緣時，嚴禁臆測被遮擋的手掌/腳掌細部位置。
+   - 請優先錨定「頭部與軀幹的相對結構軸線 (Head–Torso Alignment)」來維持動作追蹤連續性。
+   - 若畫面存在嚴重水花遮擋、邊緣泳道透視畸變或鏡頭追焦平移 (panning/tilting)，請務必明確寫入 kinematicDiagnostics.occlusionNote，並提醒使用者本系統為單視角 2D 影像分析（限制水下深度或 3D 滾轉精算）。
+
+2. 時空階段切分 (Spatiotemporal Phase Segmentation)：
+   - 請在 kinematicDiagnostics.phaseAnalysis 中，嚴格使用 [MM:SS] 時間戳記將可見動作切分為：
+     - 出發／破水 (Start & Breakout)
+     - 穩態巡航 (Steady-State Swimming)
+     - 轉身過渡 (Turn Transition，若影片有拍到轉身，請特別檢視滾翻身體形變與蹬牆後速度銜接)
+   - 若片段只包含單一階段，請據實描述該階段，不可捏造未出現的出發或轉身。
+
+3. 序列化運動學三維度診斷 (Phase / Pacing / Fatigue)：
+   - 若下方提供 [KINEMATIC_STREAM]（來自 4 點泳池 Homography 空間轉換與 EMA 平滑速度 V̄t），請在 pacingStrategy 與 fatigueAssessment 中直接引用真實的 peak_v、mean_v、attenuation_dv (ΔV) 與 drift_dt_stroke (ΔT)，精準指出在哪個時段出現推進衰減或代謝疲勞徵兆。
+   - 若未提供 [KINEMATIC_STREAM]，請透過前後 [MM:SS] 時段的划水週期與打腿節奏變化做相對評估，嚴禁捏造未經標定的 m/s 速度數值，並在 occlusionNote 說明「可展開 2D 泳池 4 點空間標定工具以解鎖公尺級 m/s 速度曲線」。`;
+
+const PMC_KINEMATIC_SERIALIZATION_MODE_B_PROMPT = `【PMC13625447 序列化運動學配速與疲勞診斷】
+若下方附有 [KINEMATIC_STREAM]（由後端依各趟分段計算瞬時均速 Vt 與 EMA 平滑速度 V̄t），請務必產出 kinematicDiagnostics：
+- phaseAnalysis：解析出發段 (Start)、中段巡航與轉身過渡段 (Turn) 的速度保持與銜接表現。
+- pacingStrategy：直接引用真實的 peak_v、mean_v、min_v、stability_pct 判讀配速策略（正配速/負配速/均速穩定度）。
+- fatigueAssessment：關聯速度衰減 attenuation_dv (ΔV) 與平均划水週期變化 drift_dt_stroke (ΔT)，評估後段是否出現推進效率下降或代謝疲勞（如：速度下滑同時單次划水時間拉長）。
+- occlusionNote：可簡述「此運動學曲線係依據各趟輸入之分段成績推算」。
+- 嚴禁捏造任何影片時間戳記 [MM:SS]，亦嚴禁捏造未出現在數據內的 m/s 速度數字。`;
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   console.log("========== [後端連線確認] 成功進入 Analyze API 內部 ==========");
   setCorsHeaders(req, res);
@@ -527,10 +577,14 @@ async function saveAnalysisReport(report: AnalysisReport, inputs: AnalyzeInputs)
 }
 
 function normalizeAnalysisReport(report: AnalysisReport, inputs: AnalyzeInputs): AnalysisReport {
-  if (report.mode !== "B") {
-    return report;
+  if (report.mode === "A") {
+    return {
+      ...report,
+      kinematicProfile: inputs.kinematicProfile || report.kinematicProfile || null,
+    };
   }
 
+  const lapKinematicProfile = computeLapKinematicProfile(inputs.raceEntries);
   const calculatedMetrics = calculateEfficiencyMetrics(inputs.raceEntries, inputs);
   const metrics = report.performanceMetrics || report.metrics;
   if (!metrics) {
@@ -546,6 +600,7 @@ function normalizeAnalysisReport(report: AnalysisReport, inputs: AnalyzeInputs):
       ...report,
       performanceMetrics: fallbackMetrics,
       metrics: fallbackMetrics,
+      kinematicProfile: lapKinematicProfile || report.kinematicProfile || null,
       missingData: mergeMissingData(report.missingData, calculatedMetrics),
     };
   }
@@ -563,6 +618,7 @@ function normalizeAnalysisReport(report: AnalysisReport, inputs: AnalyzeInputs):
     ...report,
     performanceMetrics: normalizedMetrics,
     metrics: normalizedMetrics,
+    kinematicProfile: lapKinematicProfile || report.kinematicProfile || null,
     missingData: mergeMissingData(report.missingData, calculatedMetrics),
   };
 }
@@ -689,7 +745,7 @@ function calculateFinaPointEntries(
         gender,
         timeSeconds,
         points: null,
-        reason: "athleteProfile.gender is missing.",
+        reason: "尚未設定泳者性別。",
       };
     }
 
@@ -701,7 +757,7 @@ function calculateFinaPointEntries(
         gender,
         timeSeconds,
         points: null,
-        reason: "event is not available in 2026 LCM FINA base times.",
+        reason: "該項目不在 2026 世界泳總長池基準表內。",
       };
     }
 
@@ -713,7 +769,7 @@ function calculateFinaPointEntries(
         gender,
         timeSeconds,
         points: null,
-        reason: "race time could not be parsed.",
+        reason: "無法解析比賽秒數格式。",
       };
     }
 
@@ -835,14 +891,14 @@ function mergeMissingData(existing: string[] | undefined, metrics: EfficiencyMet
   const missingData = [...(existing || [])];
 
   if (!metrics.hasCompleteData) {
-    missingData.push("splits and strokeCounts are incomplete; SWOLF, DPS, and CSS are intentionally left blank.");
+    missingData.push("未完整填寫各趟分段秒數與划手數，因此 SWOLF、DPS 與 CSS 暫不推算。");
   } else if (metrics.cssReason) {
     missingData.push(metrics.cssReason);
   }
 
   metrics.finaPointEntries
     .filter((entry) => entry.points === null && entry.reason)
-    .forEach((entry) => missingData.push(`FINA Points entry ${entry.index + 1}: ${entry.reason}`));
+    .forEach((entry) => missingData.push(`第 ${entry.index + 1} 項 FINA 積分無法計算：${entry.reason}`));
 
   return Array.from(new Set(missingData));
 }
@@ -1163,6 +1219,7 @@ async function waitForGeminiFileActive(ai: GoogleGenAI, file: GeminiFile): Promi
 function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs, uploadedVideo: GeminiFile | null) {
   const historicalContext = formatHistoricalContext(inputs.historicalFindings);
   const efficiencyMetrics = calculateEfficiencyMetrics(inputs.raceEntries, inputs);
+  const modeBKinematicProfile = mode === "B" ? computeLapKinematicProfile(inputs.raceEntries) : null;
   const schema = `Return this JSON shape:
 {
   "mode": "A or B",
@@ -1173,22 +1230,33 @@ function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs, uploadedVideo: G
   "metrics": {"swolf": 0, "dps": 0, "css": "CSS result", "finaPoints": 0, "analysis": "metric interpretation"},
   "performanceMetrics": {"swolf": 0, "dps": 0, "css": "CSS result", "finaPoints": 0, "analysis": "metric interpretation"},
   "trainingPlan": {"warmup": "warmup prescription", "drills": "technique drills", "mainSet": "main set prescription", "coolDown": "cool down prescription"},
+  "kinematicDiagnostics": {"phaseAnalysis": "階段切分分析（出發破水/穩態巡航/轉身過渡）", "pacingStrategy": "配速策略識別", "fatigueAssessment": "速度衰減 ΔV 與划水週期變化 ΔT 疲勞評估", "occlusionNote": "水花遮擋/單視角限制或空間標定說明（選填）", "estimatedStrokeRate": "觀察或推算之划頻/划水週期（選填）"},
   "growthAdvice": "鼓勵式總結，只聚焦技術修正，不提供完整訓練菜單",
   "missingData": []
 }`;
 
   if (mode === "A") {
+    const kinematicBlock = inputs.kinematicProfile?.serializedTokens
+      ? `\n\n【已標定之 2D 空間運動學序列化序列 (Homography / Distance Markers)】\n${inputs.kinematicProfile.serializedTokens}\n`
+      : "\n\n【運動學序列狀態】本次未提供 4 點泳池 Homography 標定數據，請勿捏造 m/s 速度數值，改以影片 [MM:SS] 時段內的動作節奏與划水週期穩定度進行診斷。";
+
     return `${OLYMPIC_TECHNIQUE_PROMPT}
+
+${PMC_VISION_LANGUAGE_MODE_A_PROMPT}
 
 ${schema}
 
 Mode A: swimming video technique diagnosis.
 Event or distance: ${inputs.event || "not provided"}
 User notes: ${inputs.textInput || "not provided"}
-Video state: ${buildVideoState(inputs, uploadedVideo)}
+Video state: ${buildVideoState(inputs, uploadedVideo)}${kinematicBlock}
 
 If a Gemini File URI is attached, inspect the video directly. Do not include complete workouts, set prescriptions, send-off intervals, lap counts, or heart-rate zone schedules.`;
   }
+
+  const modeBKinematicBlock = modeBKinematicProfile?.serializedTokens
+    ? `\n\n【後端計算之各趟運動學序列化序列 (Velocity & EMA Smoothing)】\n${modeBKinematicProfile.serializedTokens}\n`
+    : "\n\n【運動學序列狀態】本次未提供 2 趟以上有效分段成績，無法建立速度衰減曲線，請勿捏造 m/s 數值。";
 
   return `${CSS_CALCULATION_PROMPT}
 
@@ -1201,6 +1269,8 @@ ${MODE_B_CROSS_MODE_INTEGRATION_PROMPT}
 ${MODE_B_EFFICIENCY_THEORY_PROMPT}
 
 ${MODE_B_HIGHLIGHTING_PROMPT}
+
+${PMC_KINEMATIC_SERIALIZATION_MODE_B_PROMPT}
 
 ${schema}
 
@@ -1216,7 +1286,7 @@ ${formatEfficiencyMetricsForPrompt(efficiencyMetrics)}
 ${formatAthleteProfile(inputs.athleteProfile)}
 ${historicalContext}
 ${formatHistoricalFindings(inputs.historicalFindings)}
-${formatRaceEntries(inputs.raceEntries)}`;
+${formatRaceEntries(inputs.raceEntries)}${modeBKinematicBlock}`;
 }
 
 function formatHistoricalContext(historicalFindings: AnalyzeInputs["historicalFindings"]) {
@@ -1477,47 +1547,4 @@ function sanitizeEnvValue(value: string | undefined) {
 
 function sleep(milliseconds: number) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-function setCorsHeaders(req: VercelRequest, res: VercelResponse) {
-  const origin = req.headers.origin;
-  const fallbackOrigin = "https://molson0411.github.io";
-
-  if (typeof origin === "string" && isAllowedOrigin(origin)) {
-    res.setHeader("Access-Control-Allow-Origin", origin);
-  } else {
-    res.setHeader("Access-Control-Allow-Origin", fallbackOrigin);
-  }
-
-  res.setHeader("Vary", "Origin");
-  res.setHeader("Access-Control-Allow-Methods", "GET,OPTIONS,PATCH,DELETE,POST,PUT");
-  res.setHeader("Access-Control-Allow-Headers", "Authorization,Content-Type,X-Requested-With");
-  res.setHeader("Access-Control-Max-Age", "86400");
-}
-
-function handleCorsPreflight(req: VercelRequest, res: VercelResponse) {
-  setCorsHeaders(req, res);
-
-  if (req.method === "OPTIONS") {
-    res.status(200).end();
-    return true;
-  }
-
-  return false;
-}
-
-function isAllowedOrigin(origin: string) {
-  if (origin === "https://molson0411.github.io") {
-    return true;
-  }
-
-  const extraOrigins = (process.env.ALLOWED_ORIGINS || "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
-
-  return extraOrigins.includes(origin)
-    || /^http:\/\/localhost:\d+$/.test(origin)
-    || /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
-    || /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin);
 }

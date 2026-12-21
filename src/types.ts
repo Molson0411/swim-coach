@@ -1,3 +1,15 @@
+import type { KinematicSummary } from '../utils/kinematics';
+
+export interface KinematicDiagnostics {
+  phaseAnalysis: string;
+  pacingStrategy: string;
+  fatigueAssessment: string;
+  occlusionNote?: string | null;
+  estimatedStrokeRate?: string | null;
+}
+
+export type { KinematicSummary };
+
 export interface KeypointData {
   frame: number;
   bodyAngle: number; // Angle relative to horizontal
@@ -54,6 +66,9 @@ export interface AnalysisReport {
     mainSet: string;
     coolDown: string;
   };
+  // PMC13625447 Vision-Language Kinematic Profiling
+  kinematicDiagnostics?: KinematicDiagnostics | null;
+  kinematicProfile?: KinematicSummary | null;
   // Common
   growthAdvice: string;
   missingData?: string[];

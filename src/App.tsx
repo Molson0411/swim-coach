@@ -33,9 +33,11 @@ import {
 } from 'lucide-react';
 import { AnalyzeApiError, analyzeSwim, updateAnalysisReportStatus, uploadVideoForAnalysis, type StorageUploadedFile } from './services/gemini';
 import { startEcpayCheckout } from './services/payment';
-import { AnalysisReport, AnalysisMode, AthleteProfile } from './types';
+import { AnalysisReport, AnalysisMode, AthleteProfile, KinematicSummary } from './types';
 import { cn } from './lib/utils';
 import { ProBadge } from './components/common/ProBadge';
+import { KinematicProfilerPanel } from './components/KinematicProfilerPanel';
+import { KinematicReportSection } from './components/KinematicReportSection';
 import { Toaster, toast } from 'sonner';
 import {
   auth,
@@ -88,7 +90,75 @@ type AdminReviewRecord = {
 // - videoUrl: string | null
 // Backend writes createdAt, strokeType, aiReport, status, reviewStatus, adminFeedback, and videoUrl.
 
-const trainingCalendarMockData = createTrainingCalendarMockData();
+const MAX_VIDEO_UPLOAD_BYTES = 200 * 1024 * 1024;
+
+type FooterInfoTopic = 'methodology' | 'database' | 'privacy';
+
+const FOOTER_INFO_CONTENT: Record<FooterInfoTopic, { title: string; subtitle: string; paragraphs: string[] }> = {
+  methodology: {
+    title: '分析方法論 (Methodology)',
+    subtitle: 'PMC13625447 Vision-Language × 運動生物力學雙軌模型',
+    paragraphs: [
+      '模式 A（動作技術診斷）：整合 PMC13625447 論文之「抗水花遮擋結構錨定」、「時空階段切分（出發／穩態巡航／轉身）」與可選的「4 點泳池 Homography 2D 空間轉換＋EMA 平滑速度曲線」，將影像與運動學序列化數據交由 Gemini 視覺-語言模型進行診斷。',
+      '模式 B（成績與科學課表）：採用 2026 World Aquatics 長池基準時間表計算 FINA 積分、依據 400m/200m 推算臨界泳速 CSS、以各趟分段與划手數精算 SWOLF/DPS 及速度衰減曲線（ΔV 與划水週期變化 ΔT），並自動串聯模式 A 歷史瑕疵。',
+    ],
+  },
+  database: {
+    title: '專家資料庫 (Expert Database)',
+    subtitle: '41 項微觀動作檢驗基準與總教練 RAG 糾正迴圈',
+    paragraphs: [
+      '內建自由式（11 項）、仰式（10 項）、蛙式（10 項）、蝶式（10 項）共 41 項競技泳姿微觀生物力學檢驗標準與定向矯正 Drill 映射矩陣。',
+      '所有經由總教練後台（Admin Review Dashboard）審核與糾正的專業指導邏輯，均會透過 RAG 檢索機制動態注入後續分析 Prompt，持續降低 AI 誤判。',
+    ],
+  },
+  privacy: {
+    title: '隱私與資料保護 (Privacy)',
+    subtitle: '帳號隔離與影片保存政策',
+    paragraphs: [
+      '所有分析紀錄與泳者生理檔案均透過 Firebase Authentication 與 Firestore 安全規則嚴格隔離，僅本人與授權管理員可讀取。',
+      '為保護個人隱私與控管雲端資源，模式 A 上傳之影片將於上傳 24 小時後停止回放並安排清理；AI 診斷文字與教練回饋紀錄則為您長期保存。',
+    ],
+  },
+};
+
+function getStableReportId(report: AnalysisReport & { id?: string }): string {
+  if (typeof report.id === 'string' && report.id.trim()) {
+    return report.id.trim().slice(0, 6).toUpperCase();
+  }
+  const source = `${report.mode}|${report.stroke || ''}|${report.impression || ''}|${report.growthAdvice || ''}`;
+  let hash = 2166136261;
+  for (let i = 0; i < source.length; i += 1) {
+    hash ^= source.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36).slice(0, 6).toUpperCase().padStart(6, '0');
+}
+
+function formatMissingDataItem(item: string): string {
+  const trimmed = item.trim();
+  const normalized = trimmed.toLowerCase();
+
+  if (normalized === 'splits by lap') return '各趟分段秒數（splits）';
+  if (normalized === 'strokecounts by lap') return '各趟划手數（strokeCounts）';
+  if (normalized === '200m time') return '200 公尺成績（計算 CSS 必備）';
+  if (normalized === '400m time') return '400 公尺成績（計算 CSS 必備）';
+  if (normalized.includes('splits and strokecounts are incomplete')) {
+    return '未完整填寫各趟分段秒數與划手數，因此 SWOLF、DPS 與 CSS 暫不推算。';
+  }
+  if (normalized.includes('athleteprofile.gender is missing')) return '尚未設定泳者性別，無法精算 FINA 積分。';
+  if (normalized.includes('athleteprofile.birthdate')) return '尚未設定出生日期，建議補齊以取得年齡分層建議。';
+  if (normalized.includes('not available in 2026 lcm fina base times')) {
+    return '該項目不在 2026 世界泳總長池基準表內，無法計算 FINA 積分。';
+  }
+  if (normalized.includes('race time could not be parsed')) {
+    return '部分比賽秒數格式無法解析，請確認是否為秒數（如 58.5）或分:秒（如 1:02.3）。';
+  }
+  return trimmed;
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
 const tutorialSteps = [
   {
@@ -553,7 +623,7 @@ function ModeALinkedPlanText({
 
   return (
     <>
-      <TimestampText text={stripModeARefMarker(text)} onSeek={onSeek} />
+      <RichReportText text={stripModeARefMarker(text)} onSeek={onSeek} />
       {hasModeARef && (
         <span className="bg-accent/10 text-accent border border-accent/20 px-2 py-0.5 rounded-full text-[9px] font-bold inline-flex items-center gap-1 ml-2">
           <CheckCircle2 className="w-3 h-3" />
@@ -851,7 +921,7 @@ function AdminReviewDashboard() {
                     <video
                       src={review.videoUrl}
                       controls
-                      preload="metadata"
+                      preload="none"
                       className="h-full w-full bg-ink object-contain"
                     />
                   ) : (
@@ -885,7 +955,9 @@ function AdminReviewDashboard() {
 
                   <div className="rounded-2xl border border-ink/10 bg-paper/70 p-4">
                     <p className="text-[10px] uppercase tracking-[0.22em] font-bold text-ink/35 mb-2">AI Core Conclusion</p>
-                    <p className="text-sm sm:text-base leading-relaxed text-ink/75">{review.conclusion}</p>
+                    <div className="text-sm sm:text-base leading-relaxed text-ink/75 whitespace-pre-wrap">
+                      <RichReportText text={review.conclusion} onSeek={() => undefined} />
+                    </div>
                     {review.adminFeedback && (
                       <div className="mt-4 border-t border-ink/10 pt-4">
                         <p className="text-[10px] uppercase tracking-[0.22em] font-bold text-accent mb-2">Admin Feedback</p>
@@ -1036,16 +1108,27 @@ function AthleteProfileModal({
             exit={{ opacity: 0, scale: 0.96, y: 20 }}
             className="relative w-full max-w-md rounded-[2rem] border border-ink/10 bg-white p-7 shadow-2xl"
           >
-            <div className="mb-6 flex items-start gap-4">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#2D3047] text-white">
-                <UserIcon className="h-5 w-5" />
+            <div className="mb-6 flex items-start justify-between gap-4">
+              <div className="flex items-start gap-4">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#2D3047] text-white">
+                  <UserIcon className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-accent">Mode B Calibration</p>
+                  <h3 className="mt-1 text-2xl font-bold italic font-serif text-ink leading-tight">
+                    建立專屬泳者生理檔案 (Athlete Profile)
+                  </h3>
+                </div>
               </div>
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-accent">Mode B Calibration</p>
-                <h3 className="mt-1 text-2xl font-bold italic font-serif text-ink leading-tight">
-                  建立專屬泳者生理檔案 (Athlete Profile)
-                </h3>
-              </div>
+              <button
+                type="button"
+                disabled={isLoading || isSaving}
+                onClick={onCancel}
+                aria-label="關閉視窗"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ink/5 text-ink/60 hover:bg-ink hover:text-white transition-colors disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
             {isLoading ? (
@@ -1082,14 +1165,24 @@ function AthleteProfileModal({
                   </label>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!canSave || isSaving}
-                  onClick={() => canSave && onSave(draft)}
-                  className="mt-7 w-full rounded-full bg-[#2D3047] px-5 py-4 text-[11px] font-bold uppercase tracking-widest text-white shadow-lg shadow-ink/20 transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#93B7BE] hover:shadow-lg active:scale-95 disabled:cursor-not-allowed disabled:bg-gray-400 disabled:shadow-none disabled:hover:translate-y-0"
-                >
-                  {isSaving ? 'Saving...' : 'Save & Continue'}
-                </button>
+                <div className="mt-7 flex flex-col sm:flex-row gap-3">
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={onCancel}
+                    className="sm:w-1/3 rounded-full border border-ink/15 px-5 py-4 text-[11px] font-bold uppercase tracking-widest text-ink/60 hover:text-ink hover:border-ink/40 transition-all disabled:opacity-40"
+                  >
+                    稍後設定
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canSave || isSaving}
+                    onClick={() => canSave && onSave(draft)}
+                    className="flex-1 rounded-full bg-[#2D3047] px-5 py-4 text-[11px] font-bold uppercase tracking-widest text-white shadow-lg shadow-ink/20 transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#93B7BE] hover:shadow-lg active:scale-95 disabled:cursor-not-allowed disabled:bg-gray-400 disabled:shadow-none disabled:hover:translate-y-0"
+                  >
+                    {isSaving ? 'Saving...' : 'Save & Continue'}
+                  </button>
+                </div>
               </>
             )}
           </motion.div>
@@ -1291,6 +1384,8 @@ function AppContent() {
   const [targetDescription, setTargetDescription] = useState('');
   const [currentReportVideoUrl, setCurrentReportVideoUrl] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const [kinematicProfileA, setKinematicProfileA] = useState<KinematicSummary | null>(null);
+  const [footerInfoTopic, setFooterInfoTopic] = useState<FooterInfoTopic | null>(null);
 
   // Mode B Inputs
   const [raceEntries, setRaceEntries] = useState<RaceEntryState[]>(() => [createRaceEntry()]);
@@ -1332,7 +1427,7 @@ function AppContent() {
       })
       .filter(Boolean) as TrainingCalendarRecord[];
 
-    return [...savedRecords, ...trainingCalendarMockData];
+    return savedRecords;
   }, [history]);
   const recordsByDate = useMemo(() => (
     calendarRecords.reduce<Record<string, TrainingCalendarRecord[]>>((acc, record) => {
@@ -1356,6 +1451,11 @@ function AppContent() {
   const isFreePlan = subscriptionPlan === 'free';
 
   const handleSelectModeB = () => {
+    if (!isAuthenticated) {
+      toast.error('請先登入 Google 帳戶，再使用成績分析與課表功能。');
+      return;
+    }
+
     if (!isAthleteProfileComplete) {
       setPendingModeBAfterProfile(true);
       setShowProfileModal(true);
@@ -1503,7 +1603,6 @@ function AppContent() {
       if (u) {
         setIsSigningIn(false);
         setIsProfileLoading(true);
-        setShowProfileModal(true);
         unsubscribeUserDoc = onSnapshot(
           doc(db, 'users', u.uid),
           (snapshot) => {
@@ -1527,7 +1626,6 @@ function AppContent() {
             } else {
               setAthleteProfile({ ...createDefaultAthleteProfile(), modeAUsage: cloudModeAUsage });
               setPendingModeBAfterProfile(false);
-              setShowProfileModal(true);
             }
             setIsProfileLoading(false);
           },
@@ -1669,11 +1767,21 @@ function AppContent() {
         e.target.value = '';
         return;
       }
+      if (file.size > MAX_VIDEO_UPLOAD_BYTES) {
+        toast.error('影片檔案超過 200MB 上限，請先剪輯 10～30 秒關鍵游泳片段後再上傳。');
+        e.target.value = '';
+        return;
+      }
+      if (videoPreview) {
+        URL.revokeObjectURL(videoPreview);
+      }
       setVideoFile(file);
       setVideoPreview(URL.createObjectURL(file));
       setVideoUrl(null);
       setUploadedModeAVideo(null);
+      setKinematicProfileA(null);
       setUploadProgress(0);
+      e.target.value = '';
       void uploadSelectedModeAVideo(file);
     }
   };
@@ -1714,9 +1822,13 @@ function AppContent() {
       return;
     }
     
-    if (mode === 'A' && !eventA) {
+    if (mode === 'A' && !eventA.trim()) {
       console.warn('[前端阻斷] 缺少檔案或必要條件，提早結束執行', { mode, eventA, videoFile });
       toast.error('請填寫游泳項目 (例如：50公尺自由式)');
+      return;
+    }
+    if (mode === 'A' && !videoFile && !videoUrl) {
+      toast.error('請先上傳游泳影片再開始 AI 技術診斷。');
       return;
     }
     if (mode === 'A' && isFreePlan) {
@@ -1777,6 +1889,9 @@ function AppContent() {
       const uploadedVideo = mode === 'A'
         ? uploadedModeAVideo || (videoFile ? await uploadSelectedModeAVideo(videoFile) : null)
         : null;
+      if (mode === 'A' && !uploadedVideo?.downloadURL && !videoUrl) {
+        throw new Error('影片上傳未完成，請重新上傳影片後再試。');
+      }
       const modeBStroke = mode === 'B' ? extractStrokeFromEvent(raceEntries[0]?.event) : '';
       const historicalFindings = mode === 'B' && user
         ? await fetchLatestModeAFindings(user.uid, modeBStroke, history)
@@ -1797,6 +1912,7 @@ function AppContent() {
         targetDescription: mode === 'A' ? targetDescription.trim() || undefined : undefined,
         textInput: mode === 'A' ? textInput : undefined,
         event: mode === 'A' ? eventA : undefined,
+        kinematicProfile: mode === 'A' ? kinematicProfileA : undefined,
         athleteProfile: mode === 'B' ? athleteProfile : undefined,
         historicalFindings: mode === 'B' && historicalFindings.length > 0 ? historicalFindings : undefined,
         raceEntries: mode === 'B' ? raceEntries.map(e => ({
@@ -1817,17 +1933,22 @@ function AppContent() {
       console.log('[前端追蹤] 6. /api/analyze 已回傳結果:', result);
 
       // Save to Firestore if logged in
+      let savedReportId: string | undefined;
       if (user) {
         try {
           console.log('[前端追蹤] 7. 準備寫入個人 reports 歷史紀錄');
-          await addDoc(collection(db, 'reports'), {
+          const safeReportData = stripUndefinedDeep({
             ...normalizedResult,
             uid: user.uid,
-            createdAt: serverTimestamp(),
             event: mode === 'A' ? eventA : raceEntries[0].event,
             athleteProfile: mode === 'B' ? athleteProfile : null,
-            videoUrl: uploadedVideo?.downloadURL || videoUrl || null
+            videoUrl: uploadedVideo?.downloadURL || videoUrl || null,
           });
+          const docRef = await addDoc(collection(db, 'reports'), {
+            ...safeReportData,
+            createdAt: serverTimestamp(),
+          });
+          savedReportId = docRef.id;
           console.log('[前端追蹤] 8. 個人 reports 歷史紀錄寫入完成');
         } catch (err) {
           console.error('[前端上傳錯誤]:', err);
@@ -1847,9 +1968,12 @@ function AppContent() {
         }, { merge: true });
       }
 
+      const reportWithId = savedReportId
+        ? ({ ...normalizedResult, id: savedReportId } as AnalysisReport & { id: string })
+        : normalizedResult;
       setProgress(100);
       setTimeout(() => {
-        setReport(normalizedResult);
+        setReport(reportWithId);
         setCurrentReportVideoUrl(uploadedVideo?.downloadURL || videoUrl || null);
         setActiveTab('report');
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1871,6 +1995,9 @@ function AppContent() {
   };
 
   const resetMode = () => {
+    if (videoPreview) {
+      URL.revokeObjectURL(videoPreview);
+    }
     setMode(null);
     setReport(null);
     setActiveTab('input');
@@ -1878,6 +2005,7 @@ function AppContent() {
     setVideoPreview(null);
     setVideoUrl(null);
     setUploadedModeAVideo(null);
+    setKinematicProfileA(null);
     setUploadProgress(0);
     setIsUploading(false);
     setTextInput('');
@@ -2201,7 +2329,7 @@ function AppContent() {
                     </div>
                   </div>
                   <p className="text-xs text-ink/50 max-w-sm leading-relaxed">
-                    Blue dots mark days with analysis records. Mock data is included for preview.
+                    圓點標記該日有分析紀錄，點擊日期可查看當日摘要。
                   </p>
                 </div>
 
@@ -2307,9 +2435,9 @@ function AppContent() {
                             </div>
                             <h4 className="text-base font-bold text-ink">{record.event || record.stroke || 'Analysis Report'}</h4>
                             <p className="text-xs text-ink/50 mt-1">Stroke: {record.stroke || 'N/A'}</p>
-                            <p className="text-sm leading-relaxed text-ink/70 mt-3">
-                              {record.impression || 'No summary available.'}
-                            </p>
+                            <div className="text-sm leading-relaxed text-ink/70 mt-3 whitespace-pre-wrap">
+                              <RichReportText text={record.impression || 'No summary available.'} onSeek={() => undefined} />
+                            </div>
                           </button>
                         ))}
                       </div>
@@ -2454,23 +2582,41 @@ function AppContent() {
                       </div>
 
                       <div className="space-y-2">
-                        <label className="text-xs sm:text-[10px] uppercase tracking-widest font-bold opacity-50">上傳影片 (推薦)</label>
+                        <label className="text-xs sm:text-[10px] uppercase tracking-widest font-bold opacity-50">上傳影片 (必填)</label>
                         <div 
-                          onClick={() => isAuthenticated && fileInputRef.current?.click()}
+                          onClick={() => {
+                            if (isAuthenticated && !videoPreview) {
+                              fileInputRef.current?.click();
+                            }
+                          }}
                           className={cn(
                             "border-2 border-dashed border-ink/10 aspect-video flex flex-col items-center justify-center transition-all overflow-hidden relative group rounded-[2rem]",
                             isAuthenticated
-                              ? "cursor-pointer hover:bg-white hover:border-accent/50"
+                              ? videoPreview
+                                ? "bg-black"
+                                : "cursor-pointer hover:bg-white hover:border-accent/50"
                               : "opacity-50 cursor-not-allowed"
                           )}
                         >
                           {videoPreview ? (
-                            <video src={videoPreview} className="w-full h-full object-cover" controls />
+                            <>
+                              <video src={videoPreview} className="w-full h-full object-contain" controls />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  fileInputRef.current?.click();
+                                }}
+                                className="absolute top-4 right-4 rounded-full bg-white/90 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-ink shadow-md hover:bg-accent hover:text-white transition-colors"
+                              >
+                                更換影片
+                              </button>
+                            </>
                           ) : (
                             <>
                               <Upload className="w-8 h-8 text-accent opacity-50" />
                               <p className="text-xs font-bold uppercase tracking-widest opacity-50 mt-2 px-4 text-center">選擇游泳影片</p>
-                              <p className="mt-1 px-4 text-center text-[10px] font-medium text-ink/40">MP4 / MOV</p>
+                              <p className="mt-1 px-4 text-center text-[10px] font-medium text-ink/40">MP4 / MOV / WebM（建議 200MB 以內）</p>
                             </>
                           )}
                           {isUploading && (
@@ -2496,12 +2642,19 @@ function AppContent() {
                             type="file" 
                             ref={fileInputRef}
                             onChange={handleFileChange}
-                            accept="video/mp4,video/quicktime"
+                            accept="video/mp4,video/quicktime,video/webm,video/*"
                             disabled={!isAuthenticated}
                             className="hidden"
                           />
                         </div>
                       </div>
+
+                      {videoPreview && isAuthenticated && (
+                        <KinematicProfilerPanel
+                          videoUrl={videoPreview}
+                          onProfileChange={setKinematicProfileA}
+                        />
+                      )}
 
                       <div className="rounded-[2rem] border border-ink bg-ink p-5 sm:p-6 text-white shadow-xl shadow-ink/10 space-y-4">
                         <div>
@@ -2800,11 +2953,13 @@ function AppContent() {
                   {/* Header Info */}
                   <div className="border-b border-ink/10 pb-6 sm:pb-12 flex flex-col md:flex-row md:items-end justify-between gap-4 sm:gap-6 mb-6 sm:mb-12">
                     <div>
-                      <div className="flex items-center gap-2 mb-3 sm:mb-4">
+                      <div className="flex flex-wrap items-center gap-3 mb-3 sm:mb-4">
                         <span className="px-3 py-1 bg-accent text-white text-[9px] sm:text-[10px] font-bold uppercase tracking-widest rounded-full">
                           Mode {report.mode}
                         </span>
-                        <span className="text-[9px] sm:text-[10px] font-mono opacity-30 uppercase">ID: {Math.random().toString(36).substr(2, 6).toUpperCase()}</span>
+                        <span className="text-[9px] sm:text-[10px] font-mono opacity-40 uppercase">
+                          ID: {getStableReportId(report as AnalysisReport & { id?: string })}
+                        </span>
                       </div>
                       <h2 className="text-3xl sm:text-5xl font-bold uppercase tracking-tight leading-tight sm:leading-none font-serif italic text-ink">
                         Analysis Report
@@ -2859,6 +3014,23 @@ function AppContent() {
                       )}
                       {!currentReportVideoUrl && <VideoRetentionAlert />}
 
+                      {report.impression && (
+                        <section className="rounded-[2rem] border border-accent/20 bg-accent/5 p-6 sm:p-8">
+                          <h3 className="text-xs uppercase tracking-[0.2em] font-bold mb-3 flex items-center gap-2 text-accent">
+                            <Zap className="w-4 h-4" /> 核心診斷結論
+                          </h3>
+                          <div className="text-base sm:text-xl leading-relaxed font-serif italic text-ink whitespace-pre-wrap">
+                            <RichReportText text={report.impression} onSeek={handleSeek} />
+                          </div>
+                        </section>
+                      )}
+
+                      <KinematicReportSection
+                        kinematicProfile={report.kinematicProfile}
+                        kinematicDiagnostics={report.kinematicDiagnostics}
+                        renderText={(text) => <RichReportText text={text} onSeek={handleSeek} />}
+                      />
+
                       <section className="relative">
                         <Quote className="absolute -top-6 -left-6 w-12 h-12 opacity-5 text-accent hidden sm:block" />
                         <h3 className="text-sm sm:text-xs uppercase tracking-[0.2em] font-bold mb-6 sm:mb-8 flex items-center gap-2 text-accent">
@@ -2867,12 +3039,12 @@ function AppContent() {
                         <div className="space-y-6 sm:space-y-8">
                           {report.findings?.map((finding, idx) => (
                             <div key={idx} className="pl-4 sm:pl-6 border-l-4 border-accent/20">
-                              <p className="text-lg sm:text-2xl font-serif italic leading-relaxed mb-2 text-ink">
-                                {"\""}<TimestampText text={finding.metaphor} onSeek={handleSeek} />{"\""}
-                              </p>
-                              <p className="text-[11px] sm:text-sm text-ink/60 font-medium uppercase tracking-wider leading-relaxed">
-                                <TimestampText text={finding.analysis} onSeek={handleSeek} />
-                              </p>
+                              <div className="text-lg sm:text-2xl font-serif italic leading-relaxed mb-2 text-ink whitespace-pre-wrap">
+                                {"\""}<RichReportText text={finding.metaphor} onSeek={handleSeek} />{"\""}
+                              </div>
+                              <div className="text-xs sm:text-sm text-ink/70 font-medium tracking-wide leading-relaxed whitespace-pre-wrap">
+                                <RichReportText text={finding.analysis} onSeek={handleSeek} />
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -2887,17 +3059,17 @@ function AppContent() {
                             <div key={idx} className="flex flex-col group">
                               <div className="bg-ink text-white p-5 sm:p-8 mb-3 rounded-3xl group-hover:bg-accent transition-colors">
                                 <h4 className="text-[9px] sm:text-[10px] uppercase tracking-[0.2em] font-bold mb-2 opacity-50">一秒懂口訣</h4>
-                                <p className="text-base sm:text-xl font-bold tracking-normal italic font-serif">
-                                  <TimestampText text={suggestion.mnemonic} onSeek={handleSeek} />
-                                </p>
+                                <div className="text-base sm:text-xl font-bold tracking-normal italic font-serif whitespace-pre-wrap">
+                                  <RichReportText text={suggestion.mnemonic} onSeek={handleSeek} />
+                                </div>
                               </div>
                               <div className="bg-paper/50 border border-ink/5 p-5 sm:p-8 flex-grow rounded-3xl">
-                                <h4 className="text-[9px] sm:text-[10px] uppercase tracking-[0.2em] font-bold mb-2 text-accent leading-tight">
-                                  核心練習：<TimestampText text={suggestion.drill.name} onSeek={handleSeek} />
+                                <h4 className="text-xs sm:text-sm tracking-wide font-bold mb-2 text-accent leading-tight">
+                                  核心練習：<RichReportText text={suggestion.drill.name} onSeek={handleSeek} />
                                 </h4>
-                                <p className="text-xs sm:text-sm leading-relaxed text-ink/70">
-                                  <TimestampText text={suggestion.drill.purpose} onSeek={handleSeek} />
-                                </p>
+                                <div className="text-xs sm:text-sm leading-relaxed text-ink/70 whitespace-pre-wrap">
+                                  <RichReportText text={suggestion.drill.purpose} onSeek={handleSeek} />
+                                </div>
                               </div>
                             </div>
                           ))}
@@ -2935,6 +3107,12 @@ function AppContent() {
                         </div>
                       </section>
 
+                      <KinematicReportSection
+                        kinematicProfile={report.kinematicProfile}
+                        kinematicDiagnostics={report.kinematicDiagnostics}
+                        renderText={(text) => <RichReportText text={text} onSeek={handleSeek} />}
+                      />
+
                       {report.trainingPlan && (
                         <section className={cn("space-y-5", isFreePlan && "relative overflow-hidden rounded-[2rem]")}>
                           <h3 className="text-[10px] sm:text-xs uppercase tracking-[0.2em] font-bold flex items-center gap-2 text-[#2D3047]">
@@ -2949,28 +3127,28 @@ function AppContent() {
                                 <Waves className="w-5 h-5" />
                               </div>
                               <h4 className="text-[9px] sm:text-[10px] uppercase tracking-widest font-bold text-accent mb-2">Warmup (暖身)</h4>
-                              <p className="text-xs sm:text-sm leading-relaxed text-ink/75"><TimestampText text={report.trainingPlan.warmup} onSeek={handleSeek} /></p>
+                              <div className="text-xs sm:text-sm leading-relaxed text-ink/75 whitespace-pre-wrap"><RichReportText text={report.trainingPlan.warmup} onSeek={handleSeek} /></div>
                             </div>
                             <div className="bg-white border border-ink/10 p-6 rounded-[2rem] shadow-sm">
                               <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-2xl bg-[#2D3047] text-white">
                                 <Target className="w-5 h-5" />
                               </div>
                               <h4 className="text-[9px] sm:text-[10px] uppercase tracking-widest font-bold text-accent mb-2">Drills (技術練習)</h4>
-                              <p className="text-xs sm:text-sm leading-relaxed text-ink/75"><ModeALinkedPlanText text={report.trainingPlan.drills} onSeek={handleSeek} /></p>
+                              <div className="text-xs sm:text-sm leading-relaxed text-ink/75 whitespace-pre-wrap"><ModeALinkedPlanText text={report.trainingPlan.drills} onSeek={handleSeek} /></div>
                             </div>
                             <div className="md:col-span-2 bg-[#2D3047] border border-ink/10 p-6 rounded-[2rem] shadow-xl shadow-ink/10 text-white">
                               <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#93B7BE] text-[#2D3047]">
                                 <Dumbbell className="w-5 h-5" />
                               </div>
                               <h4 className="text-[9px] sm:text-[10px] uppercase tracking-widest font-bold text-[#93B7BE] mb-2">Main Set (主課表)</h4>
-                              <p className="text-sm sm:text-base font-bold leading-relaxed"><TimestampText text={report.trainingPlan.mainSet} onSeek={handleSeek} /></p>
+                              <div className="text-sm sm:text-base font-bold leading-relaxed whitespace-pre-wrap [&_strong]:text-white"><RichReportText text={report.trainingPlan.mainSet} onSeek={handleSeek} /></div>
                             </div>
                             <div className="bg-white border border-ink/10 p-6 rounded-[2rem] shadow-sm md:col-span-2">
                               <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-2xl bg-[#2D3047] text-white">
                                 <RotateCcw className="w-5 h-5" />
                               </div>
                               <h4 className="text-[9px] sm:text-[10px] uppercase tracking-widest font-bold text-accent mb-2">Cool Down (緩和)</h4>
-                              <p className="text-xs sm:text-sm leading-relaxed text-ink/75"><TimestampText text={report.trainingPlan.coolDown} onSeek={handleSeek} /></p>
+                              <div className="text-xs sm:text-sm leading-relaxed text-ink/75 whitespace-pre-wrap"><RichReportText text={report.trainingPlan.coolDown} onSeek={handleSeek} /></div>
                             </div>
                           </div>
                           {isFreePlan && (
@@ -3005,12 +3183,12 @@ function AppContent() {
 
                   {/* Missing Data Warning */}
                   {report.missingData && report.missingData.length > 0 && (
-                    <div className="bg-yellow-100 border border-yellow-400 p-4 text-yellow-800 text-xs mt-8">
-                      <p className="font-bold mb-1 uppercase tracking-widest">⚠️ Missing Data for Precise Analysis:</p>
-                      <ul className="list-disc list-inside">
+                    <div className="bg-yellow-50 border border-yellow-300 rounded-2xl p-4 text-yellow-900 text-xs mt-8">
+                      <p className="font-bold mb-1.5 tracking-wide">⚠️ 尚缺以下資料以提升分析精準度：</p>
+                      <ul className="list-disc list-inside space-y-1">
                         {report.missingData.map((item, i) => (
                           <li key={i}>
-                            <TimestampText text={item} onSeek={handleSeek} />
+                            <RichReportText text={formatMissingDataItem(item)} onSeek={handleSeek} />
                           </li>
                         ))}
                       </ul>
@@ -3052,25 +3230,33 @@ function AppContent() {
               </blockquote>
               
               <div className="grid sm:grid-cols-2 gap-4 sm:gap-6">
-                <div className="flex items-center gap-3 group">
+                <a
+                  href="https://www.instagram.com/molson_momo/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-3 group rounded-2xl p-2 -m-2 hover:bg-accent/5 transition-colors"
+                >
                   <div className="w-7 h-7 rounded-full bg-accent/10 flex items-center justify-center text-accent group-hover:bg-accent group-hover:text-white transition-all shrink-0">
                     <Instagram className="w-3.5 h-3.5" />
                   </div>
                   <div>
                     <p className="text-[9px] sm:text-[10px] uppercase tracking-widest font-bold opacity-50">Instagram</p>
-                    <p className="text-sm sm:text-lg font-bold text-ink">molson_momo</p>
+                    <p className="text-sm sm:text-lg font-bold text-ink group-hover:text-accent transition-colors">@molson_momo</p>
                   </div>
-                </div>
+                </a>
                 
-                <div className="flex items-center gap-3 group">
+                <a
+                  href="mailto:molson0411@gmail.com"
+                  className="flex items-center gap-3 group rounded-2xl p-2 -m-2 hover:bg-accent/5 transition-colors"
+                >
                   <div className="w-7 h-7 rounded-full bg-accent/10 flex items-center justify-center text-accent group-hover:bg-accent group-hover:text-white transition-all shrink-0">
                     <Mail className="w-3.5 h-3.5" />
                   </div>
                   <div>
                     <p className="text-[9px] sm:text-[10px] uppercase tracking-widest font-bold opacity-50">Email</p>
-                    <p className="text-sm sm:text-lg font-bold text-ink">molson0411@gmail.com</p>
+                    <p className="text-sm sm:text-lg font-bold text-ink group-hover:text-accent transition-colors">molson0411@gmail.com</p>
                   </div>
-                </div>
+                </a>
               </div>
             </div>
           </div>
@@ -3083,11 +3269,64 @@ function AppContent() {
           © 2026 SwimFlow Biomechanics Lab. All Rights Reserved.
         </div>
         <div className="flex gap-8">
-          <a href="#" className="text-[10px] uppercase tracking-widest text-ink/40 hover:text-accent transition-colors">Methodology</a>
-          <a href="#" className="text-[10px] uppercase tracking-widest text-ink/40 hover:text-accent transition-colors">Expert Database</a>
-          <a href="#" className="text-[10px] uppercase tracking-widest text-ink/40 hover:text-accent transition-colors">Privacy</a>
+          <button type="button" onClick={() => setFooterInfoTopic('methodology')} className="text-[10px] uppercase tracking-widest text-ink/40 hover:text-accent transition-colors">Methodology</button>
+          <button type="button" onClick={() => setFooterInfoTopic('database')} className="text-[10px] uppercase tracking-widest text-ink/40 hover:text-accent transition-colors">Expert Database</button>
+          <button type="button" onClick={() => setFooterInfoTopic('privacy')} className="text-[10px] uppercase tracking-widest text-ink/40 hover:text-accent transition-colors">Privacy</button>
         </div>
       </footer>
+
+      <AnimatePresence>
+        {footerInfoTopic && (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-6">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setFooterInfoTopic(null)}
+              className="absolute inset-0 bg-ink/40 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 16 }}
+              className="relative w-full max-w-lg rounded-[2rem] bg-white p-7 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-accent">
+                    {FOOTER_INFO_CONTENT[footerInfoTopic].subtitle}
+                  </p>
+                  <h3 className="mt-1 text-2xl font-bold font-serif italic text-ink">
+                    {FOOTER_INFO_CONTENT[footerInfoTopic].title}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFooterInfoTopic(null)}
+                  aria-label="關閉說明視窗"
+                  className="h-9 w-9 shrink-0 rounded-full bg-ink/5 text-ink/60 hover:bg-ink hover:text-white flex items-center justify-center transition-colors"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-3 text-sm leading-relaxed text-ink/75">
+                {FOOTER_INFO_CONTENT[footerInfoTopic].paragraphs.map((p, idx) => (
+                  <p key={idx}>{p}</p>
+                ))}
+              </div>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => setFooterInfoTopic(null)}
+                  className="w-full rounded-full bg-ink py-3 text-[11px] font-bold uppercase tracking-widest text-white hover:bg-accent transition-colors"
+                >
+                  了解
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import type { AnalysisMode, AnalysisReport } from "../src/types";
 import { getAdminDb } from "../lib/firebase-admin.js";
+import { computeLapKinematicProfile, type KinematicSummary } from "../utils/kinematics.js";
 
 type AnalyzeInputs = {
   videoBase64?: string;
@@ -18,6 +19,7 @@ type AnalyzeInputs = {
     birthDate: string;
   };
   historicalFindings?: string[];
+  kinematicProfile?: KinematicSummary | null;
   raceEntries?: {
     event: string;
     time: string;
@@ -96,6 +98,18 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
         drills: { type: "STRING" },
         mainSet: { type: "STRING" },
         coolDown: { type: "STRING" },
+      },
+    },
+    kinematicDiagnostics: {
+      type: "OBJECT",
+      nullable: true,
+      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment"],
+      properties: {
+        phaseAnalysis: { type: "STRING" },
+        pacingStrategy: { type: "STRING" },
+        fatigueAssessment: { type: "STRING" },
+        occlusionNote: { type: "STRING", nullable: true },
+        estimatedStrokeRate: { type: "STRING", nullable: true },
       },
     },
     growthAdvice: { type: "STRING" },
@@ -243,18 +257,29 @@ function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs) {
   "metrics": {"swolf": 0, "dps": 0, "css": "CSS 估算", "finaPoints": 0, "analysis": "數據解讀"},
   "performanceMetrics": {"swolf": 0, "dps": 0, "css": "CSS 估算", "finaPoints": 0, "analysis": "數據解讀"},
   "trainingPlan": {"warmup": "熱身", "drills": "技術訓練", "mainSet": "主課表", "coolDown": "緩和"},
+  "kinematicDiagnostics": {"phaseAnalysis": "階段切分分析（出發/穩態/轉身）", "pacingStrategy": "配速策略識別", "fatigueAssessment": "速度衰減 ΔV 與划水週期變化 ΔT 評估", "occlusionNote": "水花遮擋與視角說明（選填）", "estimatedStrokeRate": "划頻/週期估計（選填）"},
   "growthAdvice": "下一步成長建議",
   "missingData": []
 }`;
 
   if (mode === "A") {
+    const kinematicBlock = inputs.kinematicProfile?.serializedTokens
+      ? `\n\n【已標定之 2D 空間運動學序列化序列】\n${inputs.kinematicProfile.serializedTokens}`
+      : "\n\n【運動學序列狀態】本次未提供 4 點泳池 Homography 標定數據，請勿捏造 m/s 速度數值，改以 [MM:SS] 時段內的節奏變化診斷。";
+
     return `${schema}
 
-輸入模式 A：影片與動作分析
+輸入模式 A：影片與動作分析（PMC13625447 抗水花遮擋＋階段切分＋序列化運動學診斷）
+當白浪水花遮擋四肢邊緣時，請錨定頭部與軀幹軸線，嚴禁臆測被遮擋的邊緣，並在 occlusionNote 說明。
 游泳項目：${inputs.event || "未提供"}
 使用者補充描述：${inputs.textInput || "未提供"}
-影片狀態：${inputs.videoFileUri || inputs.videoBase64 || inputs.videoUrl ? "已提供影片" : "未提供影片"}`;
+影片狀態：${inputs.videoFileUri || inputs.videoBase64 || inputs.videoUrl ? "已提供影片" : "未提供影片"}${kinematicBlock}`;
   }
+
+  const modeBKinematicProfile = computeLapKinematicProfile(inputs.raceEntries);
+  const modeBKinematicBlock = modeBKinematicProfile?.serializedTokens
+    ? `\n\n【後端計算之各趟運動學序列化序列】\n${modeBKinematicProfile.serializedTokens}`
+    : "";
 
   return `${schema}
 
@@ -276,7 +301,7 @@ ${historicalContext}
 ${formatHistoricalFindings(inputs.historicalFindings)}
 ${inputs.raceEntries?.map((entry, index) => (
   `項目 ${index + 1}：${entry.event}，時間：${entry.time}，每趟划手數：${formatNumberArray(entry.strokeCounts)}，泳池長度：${entry.poolLength}，每趟分段：${formatNumberArray(entry.splits)}`
-)).join("\n") || "未提供數據"}`;
+)).join("\n") || "未提供數據"}${modeBKinematicBlock}`;
 }
 
 function formatHistoricalContext(historicalFindings: AnalyzeInputs["historicalFindings"]) {
@@ -438,27 +463,39 @@ export async function analyzeWithGemini(
       throw new Error("Gemini API returned an empty response.");
     }
 
-    return normalizeAnalysisReport(parseGeminiJsonResponse(text));
+    return normalizeAnalysisReport(parseGeminiJsonResponse(text), mode, inputs);
   } catch (error) {
     console.error("[Gemini API] local analyzeWithGemini failed:", error);
     throw error;
   }
 }
 
-function normalizeAnalysisReport(report: AnalysisReport): AnalysisReport {
-  if (report.mode !== "B") {
-    return report;
+function normalizeAnalysisReport(
+  report: AnalysisReport,
+  mode: AnalysisMode,
+  inputs: AnalyzeInputs
+): AnalysisReport {
+  if (mode === "A") {
+    return {
+      ...report,
+      kinematicProfile: inputs.kinematicProfile || report.kinematicProfile || null,
+    };
   }
 
+  const lapKinematicProfile = computeLapKinematicProfile(inputs.raceEntries);
   const metrics = report.performanceMetrics || report.metrics;
   if (!metrics) {
-    return report;
+    return {
+      ...report,
+      kinematicProfile: lapKinematicProfile || report.kinematicProfile || null,
+    };
   }
 
   return {
     ...report,
     performanceMetrics: metrics,
     metrics: report.metrics || metrics,
+    kinematicProfile: lapKinematicProfile || report.kinematicProfile || null,
   };
 }
 

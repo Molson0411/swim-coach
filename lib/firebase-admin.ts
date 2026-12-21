@@ -1,4 +1,4 @@
-import type { VercelRequest } from "@vercel/node";
+﻿import type { VercelRequest } from "@vercel/node";
 import type { App } from "firebase-admin/app";
 
 type AuthenticatedUser = {
@@ -105,7 +105,7 @@ export async function assertUserHasCredits(uid: string) {
   const freeCredits = snapshot.data()?.freeCredits;
 
   if (typeof freeCredits !== "number" || freeCredits <= 0) {
-    throw new Error("?祥憿漲撌脩摰?");
+    throw new Error("免費額度已用完。");
   }
 }
 
@@ -119,7 +119,7 @@ export async function debitUserCredit(uid: string) {
     const freeCredits = snapshot.data()?.freeCredits;
 
     if (typeof freeCredits !== "number" || freeCredits <= 0) {
-      throw new Error("?祥憿漲撌脩摰?");
+    throw new Error("免費額度已用完。");
     }
 
     transaction.update(userRef, {

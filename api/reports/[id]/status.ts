@@ -1,15 +1,14 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { getAdminDb, verifyFirebaseToken } from "../../../lib/firebase-admin.js";
+import { handleCorsPreflight, setCorsHeaders } from "../../cors.js";
 
 const ALLOWED_REPORT_STATUSES = new Set(["active", "deleted", "archived"]);
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  setCorsHeaders(req, res);
-
-  if (req.method === "OPTIONS") {
-    res.status(200).end();
+  if (handleCorsPreflight(req, res)) {
     return;
   }
+  setCorsHeaders(req, res);
 
   if (req.method !== "PATCH" && req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed." });
@@ -65,12 +64,4 @@ async function assertAdminUser(uid: string, email: string | undefined) {
   if (snapshot.data()?.role !== "admin") {
     throw new Error("Admin permission required.");
   }
-}
-
-function setCorsHeaders(_req: VercelRequest, res: VercelResponse) {
-  res.setHeader("Access-Control-Allow-Origin", "https://molson0411.github.io");
-  res.setHeader("Vary", "Origin");
-  res.setHeader("Access-Control-Allow-Methods", "POST,PATCH,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Authorization,Content-Type,X-Requested-With");
-  res.setHeader("Access-Control-Max-Age", "86400");
 }

@@ -2,6 +2,8 @@ import { doc, getDocFromServer } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytesResumable, type UploadTaskSnapshot } from "firebase/storage";
 import { auth, db, storage } from "../firebase";
 import { AnalysisMode, AnalysisReport } from "../types";
+import type { KinematicSummary } from "../../utils/kinematics";
+import { resolveApiBaseUrl } from "./apiBase";
 
 type AnalyzeInputs = {
   videoFileUri?: string;
@@ -22,6 +24,7 @@ type AnalyzeInputs = {
   gender?: "Male" | "Female";
   age?: number;
   historicalFindings?: string[];
+  kinematicProfile?: KinematicSummary | null;
   raceEntries?: {
     event: string;
     time: string;
@@ -30,8 +33,6 @@ type AnalyzeInputs = {
     splits?: number[];
   }[];
 };
-
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
 
 export class AnalyzeApiError extends Error {
   constructor(
@@ -75,7 +76,8 @@ export async function analyzeSwim(
     age,
   };
 
-  const response = await fetch(`${API_BASE_URL}/api/analyze`, {
+  const apiBaseUrl = resolveApiBaseUrl();
+  const response = await fetch(`${apiBaseUrl}/api/analyze`, {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${token}`,
@@ -122,8 +124,9 @@ export async function updateAnalysisReportStatus(
   reportId: string,
   newStatus: AnalysisReportStatus
 ) {
-  const { token } = await requireUserWithCredits();
-  const response = await fetch(`${API_BASE_URL}/api/reports/${encodeURIComponent(reportId)}/status`, {
+  const { token } = await requireAuthenticatedUser();
+  const apiBaseUrl = resolveApiBaseUrl();
+  const response = await fetch(`${apiBaseUrl}/api/reports/${encodeURIComponent(reportId)}/status`, {
     method: "PATCH",
     headers: {
       "Authorization": `Bearer ${token}`,
@@ -182,6 +185,16 @@ export async function uploadVideoForAnalysis(
   }
 }
 
+async function requireAuthenticatedUser() {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error("請先登入後再使用此功能。");
+  }
+
+  const token = await user.getIdToken();
+  return { user, token };
+}
+
 async function requireUserWithCredits() {
   const user = auth.currentUser;
   if (!user) {
@@ -189,9 +202,17 @@ async function requireUserWithCredits() {
   }
 
   const userSnapshot = await getDocFromServer(doc(db, "users", user.uid));
-  const freeCredits = userSnapshot.data()?.freeCredits;
-  if (typeof freeCredits !== "number" || freeCredits <= 0) {
-    throw new Error("免費額度已用完。");
+  const data = userSnapshot.data();
+  const isPrivilegedUser =
+    data?.subscriptionPlan === "pro"
+    || data?.role === "admin"
+    || user.email === "molson0411@gmail.com";
+
+  if (!isPrivilegedUser) {
+    const freeCredits = data?.freeCredits;
+    if (typeof freeCredits === "number" && freeCredits <= 0) {
+      throw new Error("免費額度已用完。");
+    }
   }
 
   const token = await user.getIdToken();

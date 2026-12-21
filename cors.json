@@ -2,6 +2,9 @@
   {
     "origin": [
       "https://molson0411.github.io",
+      "https://swim-coach-five.vercel.app",
+      "https://swim-coach-main.vercel.app",
+      "https://swim-coach.vercel.app",
       "http://localhost:3000",
       "http://127.0.0.1:3000"
     ],

@@ -2,6 +2,9 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://molson0411.github.io",
+  "https://swim-coach-five.vercel.app",
+  "https://swim-coach-main.vercel.app",
+  "https://swim-coach.vercel.app",
 ];
 
 const ALLOWED_METHODS = "GET,OPTIONS,PATCH,DELETE,POST,PUT";
@@ -44,14 +47,17 @@ function isAllowedOrigin(origin: string) {
     return true;
   }
 
-  return /^http:\/\/localhost:\d+$/.test(origin)
+  return /^https:\/\/swim-coach(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)
+    || /^http:\/\/localhost:\d+$/.test(origin)
     || /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
     || /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin);
 }
 
 function getAllowedOrigins() {
-  return (process.env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS.join(","))
+  const configured = (process.env.ALLOWED_ORIGINS || "")
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
+
+  return Array.from(new Set([...DEFAULT_ALLOWED_ORIGINS, ...configured]));
 }

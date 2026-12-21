@@ -1,7 +1,7 @@
 import { auth } from "../firebase";
+import { resolveApiBaseUrl } from "./apiBase";
 
 const LOCAL_API_BASE_URL = "http://localhost:3001";
-const CONFIGURED_API_BASE_URL = normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL);
 
 type EcpayCheckoutResponse = {
   checkoutUrl: string;
@@ -16,7 +16,10 @@ export async function startEcpayCheckout(uid: string) {
     throw new Error("請先登入 Google 帳戶。");
   }
 
-  const apiBaseUrl = resolvePaymentApiBaseUrl();
+  const apiBaseUrl = resolveApiBaseUrl({
+    localFallback: LOCAL_API_BASE_URL,
+    requireConfiguredInProd: true,
+  });
   const response = await fetch(`${apiBaseUrl}/api/payment/checkout`, {
     method: "POST",
     headers: {
@@ -33,32 +36,6 @@ export async function startEcpayCheckout(uid: string) {
   }
 
   submitEcpayForm(result.checkoutUrl || ECPAY_STAGE_CHECKOUT_URL, result.params);
-}
-
-function resolvePaymentApiBaseUrl() {
-  const isLocalPage = isLocalBrowserHost();
-
-  if (CONFIGURED_API_BASE_URL && (isLocalPage || !isLocalApiUrl(CONFIGURED_API_BASE_URL))) {
-    return CONFIGURED_API_BASE_URL;
-  }
-
-  if (isLocalPage) {
-    return LOCAL_API_BASE_URL;
-  }
-
-  throw new Error("正式環境尚未設定 VITE_API_BASE_URL，無法建立綠界結帳訂單。");
-}
-
-function normalizeApiBaseUrl(value: string | undefined) {
-  return (value || "").trim().replace(/\/$/, "");
-}
-
-function isLocalBrowserHost() {
-  return ["localhost", "127.0.0.1"].includes(window.location.hostname);
-}
-
-function isLocalApiUrl(value: string) {
-  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(value);
 }
 
 function isEcpayCheckoutResponse(value: unknown): value is EcpayCheckoutResponse {
