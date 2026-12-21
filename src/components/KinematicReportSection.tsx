@@ -88,15 +88,23 @@ export function KinematicReportSection({
 
       {chartData.length >= 2 && (
         <div className="rounded-2xl border border-ink/10 bg-white p-4 sm:p-5 shadow-sm">
-          <p className="mb-3 text-[10px] font-bold uppercase tracking-widest text-ink/45">
+          <p className="mb-3 text-[10px] font-bold tracking-widest text-ink/45">
             瞬時速度 Vt vs. EMA 平滑速度 V̄t (m/s)
           </p>
-          <div className="h-56 w-full">
+          <div className="h-60 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+              <LineChart data={chartData} margin={{ top: 16, right: 20, left: 8, bottom: 12 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="distanceLabel" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#475569' }} unit=" m/s" domain={['auto', 'auto']} />
+                <XAxis dataKey="distanceLabel" padding={{ left: 16, right: 16 }} tick={{ fontSize: 11, fill: '#475569' }} />
+                <YAxis
+                  width={62}
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  unit=" m/s"
+                  domain={[
+                    (dataMin: number) => Math.max(0, Number((dataMin - 0.15).toFixed(2))),
+                    (dataMax: number) => Number((dataMax + 0.15).toFixed(2)),
+                  ]}
+                />
                 <Tooltip
                   formatter={(value: unknown, name: unknown) => [
                     typeof value === 'number' ? `${value.toFixed(2)} m/s` : '--',

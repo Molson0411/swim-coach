@@ -235,7 +235,7 @@ export function KinematicProfilerPanel({
               />
             </label>
             <label className="space-y-1 col-span-2 sm:col-span-1">
-              <span className="text-[10px] font-bold uppercase tracking-widest text-ink/50">EMA 平滑係數 γ</span>
+              <span className="text-[10px] font-bold tracking-widest text-ink/50">EMA 平滑係數 γ</span>
               <input
                 type="number"
                 min="0.1"

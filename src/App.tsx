@@ -1986,7 +1986,8 @@ function AppContent() {
         setShowProfileModal(true);
         return;
       }
-      toast.error(error instanceof Error ? error.message : '分析失敗，請稍後再試。');
+      const rawMsg = error instanceof Error ? error.message : '分析失敗，請稍後再試。';
+      toast.error(rawMsg.length > 160 ? `${rawMsg.slice(0, 160)}...` : rawMsg);
     } finally {
       clearInterval(progressInterval);
       setIsAnalyzing(false);
@@ -2634,7 +2635,7 @@ function AppContent() {
                             </div>
                           )}
                           {!isUploading && videoUrl && (
-                            <div className="absolute bottom-6 left-6 rounded-full bg-[#2D3047] px-4 py-2 text-[10px] font-bold uppercase tracking-widest text-white shadow-lg">
+                            <div className="pointer-events-none absolute top-4 left-4 rounded-full bg-[#2D3047]/90 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-white shadow-lg">
                               Upload Complete
                             </div>
                           )}

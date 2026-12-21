@@ -1032,3 +1032,9 @@ npm.cmd run lint
 - 新增 `src/components/KinematicProfilerPanel.tsx`（模式 A 選填 2D 泳池標定與階段標記工具）與 `src/components/KinematicReportSection.tsx`（Recharts `Vt` vs `V̄t` 雙線速度曲線圖、指標卡、階段／配速／疲勞三維診斷與水花遮擋備註）。
 - 更新 `api/analyze.ts` 與 `server/gemini.ts`：加入 `kinematicDiagnostics` schema、抗水花遮擋「頭－軀幹結構軸線錨定」提示詞、出發／穩態／轉身階段切分與序列化運動學診斷。
 - 更新 `cors.json` 加入 `https://swim-coach-five.vercel.app` 等來源。
+
+### 後續穩定度與介面微調（同日第二版）
+- 將 `api/analyze.ts` 與 `server/gemini.ts` 的 `responseSchema` 拆分為 `MODE_A_RESPONSE_SCHEMA` 與 `MODE_B_RESPONSE_SCHEMA`，將 `kinematicDiagnostics` 與模式 A `findings`/`suggestions`/`impression` 設為必填且移除多餘欄位，避免 thinking token 擠壓或省略欄位。
+- `callGeminiWithCatch` 加上 `thinkingBudget` 上限、`maxOutputTokens: 16384`、最多 2 次自動重試（含空 `findings` 與 JSON 解析失敗重試），並於 `sanitizeJsonControlCharacters` 修復字串內未跳脫的英文雙引號。
+- 強化繁體中文（`zh-TW`）規範與友善翻譯 Gemini `402` / `429` / `503` / `invalid JSON` 錯誤訊息，前端錯誤 Toast 加入 160 字截斷避免版面溢出。
+- `UPLOAD COMPLETE` 徽章移至左上角（`top-4 left-4`）不遮擋播放鍵；移除 `EMA 平滑係數 γ` 與圖表標題 `Vt / V̄t / m/s` 的 `uppercase` 樣式；調整 Recharts Y 軸寬度與上下邊距避免刻度貼邊。

@@ -105,16 +105,24 @@ type StagedVideoFile = {
   mimeType: string;
 };
 
-const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
+const MODE_A_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
-  required: ["mode", "performanceMetrics", "trainingPlan", "growthAdvice", "missingData"],
+  required: [
+    "mode",
+    "impression",
+    "stroke",
+    "findings",
+    "suggestions",
+    "kinematicDiagnostics",
+    "growthAdvice",
+    "missingData",
+  ],
   properties: {
-    mode: { type: Type.STRING, enum: ["A", "B"] },
-    impression: { type: Type.STRING, nullable: true },
-    stroke: { type: Type.STRING, nullable: true },
+    mode: { type: Type.STRING, enum: ["A"] },
+    impression: { type: Type.STRING },
+    stroke: { type: Type.STRING },
     findings: {
       type: Type.ARRAY,
-      nullable: true,
       items: {
         type: Type.OBJECT,
         required: ["metaphor", "analysis"],
@@ -126,7 +134,6 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
     },
     suggestions: {
       type: Type.ARRAY,
-      nullable: true,
       items: {
         type: Type.OBJECT,
         required: ["mnemonic", "drill"],
@@ -143,18 +150,39 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
         },
       },
     },
-    metrics: {
+    kinematicDiagnostics: {
       type: Type.OBJECT,
-      nullable: true,
-      required: ["swolf", "dps", "css", "finaPoints", "analysis"],
+      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment", "occlusionNote"],
       properties: {
-        swolf: { type: Type.NUMBER, nullable: true },
-        dps: { type: Type.NUMBER, nullable: true },
-        css: { type: Type.STRING, nullable: true },
-        finaPoints: { type: Type.NUMBER },
-        analysis: { type: Type.STRING },
+        phaseAnalysis: { type: Type.STRING },
+        pacingStrategy: { type: Type.STRING },
+        fatigueAssessment: { type: Type.STRING },
+        occlusionNote: { type: Type.STRING },
+        estimatedStrokeRate: { type: Type.STRING, nullable: true },
       },
     },
+    growthAdvice: { type: Type.STRING },
+    missingData: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+  },
+} as const;
+
+const MODE_B_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  required: [
+    "mode",
+    "stroke",
+    "performanceMetrics",
+    "trainingPlan",
+    "kinematicDiagnostics",
+    "growthAdvice",
+    "missingData",
+  ],
+  properties: {
+    mode: { type: Type.STRING, enum: ["B"] },
+    stroke: { type: Type.STRING },
     performanceMetrics: {
       type: Type.OBJECT,
       required: ["swolf", "dps", "css", "finaPoints", "analysis"],
@@ -178,13 +206,12 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
     },
     kinematicDiagnostics: {
       type: Type.OBJECT,
-      nullable: true,
-      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment"],
+      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment", "occlusionNote"],
       properties: {
         phaseAnalysis: { type: Type.STRING },
         pacingStrategy: { type: Type.STRING },
         fatigueAssessment: { type: Type.STRING },
-        occlusionNote: { type: Type.STRING, nullable: true },
+        occlusionNote: { type: Type.STRING },
         estimatedStrokeRate: { type: Type.STRING, nullable: true },
       },
     },
@@ -243,6 +270,8 @@ const SYSTEM_INSTRUCTION = [
   "For mode B, analyze race or training metrics.",
   "If the available data is insufficient, list the missing fields in missingData and avoid pretending you saw details that are not visible.",
   "【強制格式要求】：當你指出影片中的特定動作瑕疵或完美示範時，請「務必」標註精確的時間點。時間格式必須嚴格遵守 [MM:SS] 的括號格式。範例：『在 [00:12] 時，你的右手入水角度過大...』。",
+  "【語言強制規範】：所有輸出文字必須 100% 使用台灣繁體中文（Traditional Chinese, zh-TW），嚴禁夾雜任何簡體字（例如嚴禁出現『值为/动能/转化/训练/视频/数据/划频/评估』等簡體用字）。",
+  "【JSON 字串安全規範】：JSON 字串值內部若需引用詞語，請一律使用中文引號「」或『』，絕對不可在字串內部使用未跳脫的英文雙引號 \"。",
 ].join("\n");
 
 const OLYMPIC_TECHNIQUE_PROMPT = `你是一位專精於競技游泳與運動生物力學的「奧運級技術分析教練」。
@@ -464,16 +493,58 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.status(200).json(report);
   } catch (error) {
     console.error("[後端重大錯誤] 執行失敗:", error);
-    const message = error instanceof Error ? error.message : "後端處理失敗";
-    if (error instanceof HttpError) {
-      res.status(error.statusCode).json({
-        error: error.code || error.message,
-        message: error.message,
-      });
-      return;
-    }
-    res.status(500).json({ error: message });
+    const formatted = formatAnalyzeApiError(error);
+    res.status(formatted.statusCode).json({
+      ...(formatted.code ? { error: formatted.code } : {}),
+      message: formatted.message,
+      ...(formatted.code ? {} : { error: formatted.message }),
+    });
   }
+}
+
+function formatAnalyzeApiError(error: unknown): { statusCode: number; code?: string; message: string } {
+  if (error instanceof HttpError) {
+    return {
+      statusCode: error.statusCode,
+      code: error.code,
+      message: error.message,
+    };
+  }
+
+  const rawMessage = error instanceof Error ? error.message : "後端處理失敗";
+  if (/402|prepayment credits are depleted/i.test(rawMessage)) {
+    return {
+      statusCode: 402,
+      code: "BILLING_DEPLETED",
+      message: "AI 分析服務預付額度已用完，請至 Google AI Studio Billing 儲值後再試。",
+    };
+  }
+  if (/429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(rawMessage)) {
+    return {
+      statusCode: 429,
+      code: "RATE_LIMITED",
+      message: "AI 分析請求過於頻繁或配額已達上限，請稍候 1 分鐘再試。",
+    };
+  }
+  if (/503|UNAVAILABLE|overloaded/i.test(rawMessage)) {
+    return {
+      statusCode: 503,
+      code: "MODEL_OVERLOADED",
+      message: "AI 模型目前負載較高，請稍後幾秒再試。",
+    };
+  }
+  if (/invalid JSON/i.test(rawMessage)) {
+    return {
+      statusCode: 502,
+      code: "INVALID_AI_JSON",
+      message: "AI 回傳格式異常，系統重試後仍無法解析，請再試一次。",
+    };
+  }
+
+  return {
+    statusCode: 500,
+    message: rawMessage.length > 180 ? `${rawMessage.slice(0, 180)}...` : rawMessage,
+  };
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string) {
@@ -529,19 +600,52 @@ async function analyzeWithGemini(
     const videoUrl = normalizeVideoUrl(inputs.videoUrl);
     console.log("[後端追蹤] 準備送出的分析請求，是否包含影片:", !!videoUrl, "影片網址:", videoUrl);
 
-    const response = await callGeminiWithCatch(ai, {
-      model,
-      contents,
-      systemInstruction,
-      videoUrl,
-    });
+    let parsedReport: AnalysisReport | null = null;
+    let lastParseError: unknown = null;
 
-    const text = response.text;
-    if (!text) {
-      throw new Error("Gemini API returned an empty response.");
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const response = await callGeminiWithCatch(ai, {
+        model,
+        mode,
+        attempt,
+        contents,
+        systemInstruction,
+        videoUrl,
+      });
+
+      const finishReason = response.candidates?.[0]?.finishReason;
+      console.log(`[Gemini API] attempt=${attempt} mode=${mode} finishReason=${finishReason || "unknown"}`);
+
+      const text = response.text;
+      if (!text) {
+        lastParseError = new Error("Gemini API returned an empty response.");
+        console.warn(`[Gemini API] Empty response on attempt ${attempt}, retrying...`);
+        continue;
+      }
+
+      try {
+        const candidate = parseGeminiJsonResponse(text);
+        const hasMissingModeAFindings = mode === "A" && (!candidate.findings || candidate.findings.length === 0);
+        if (hasMissingModeAFindings && attempt === 1) {
+          console.warn("[Gemini API] Mode A attempt 1 returned empty findings; retrying once...");
+          parsedReport = candidate;
+          continue;
+        }
+        parsedReport = candidate;
+        break;
+      } catch (parseError) {
+        lastParseError = parseError;
+        console.warn(`[Gemini API] JSON parse failed on attempt ${attempt}:`, parseError);
+      }
     }
 
-    const report = normalizeAnalysisReport(parseGeminiJsonResponse(text), inputs);
+    if (!parsedReport) {
+      throw lastParseError instanceof Error
+        ? lastParseError
+        : new Error("Gemini returned invalid JSON after schema-guided parsing. Please retry or inspect server logs for the raw response.");
+    }
+
+    const report = normalizeAnalysisReport(parsedReport, inputs);
     await saveAnalysisReport(report, inputs);
     return report;
   } catch (error) {
@@ -921,21 +1025,31 @@ async function callGeminiWithCatch(
   ai: GoogleGenAI,
   input: {
     model: string;
+    mode: AnalysisMode;
+    attempt: number;
     contents: ReturnType<typeof createUserContent>;
     systemInstruction: string;
     videoUrl: string | null;
   }
 ) {
   try {
-    console.log("[後端追蹤] 準備送出的分析請求，是否包含影片:", !!input.videoUrl, "影片網址:", input.videoUrl);
+    console.log(
+      `[後端追蹤] 準備送出的分析請求 (mode=${input.mode}, attempt=${input.attempt})，是否包含影片:`,
+      !!input.videoUrl,
+      "影片網址:",
+      input.videoUrl
+    );
+    const thinkingBudget = input.attempt === 1 ? 1024 : (input.model.includes("pro") ? 512 : 0);
     return await ai.models.generateContent({
       model: input.model,
       contents: input.contents,
       config: {
         systemInstruction: input.systemInstruction,
         responseMimeType: "application/json",
-        responseSchema: ANALYSIS_REPORT_RESPONSE_SCHEMA,
-        maxOutputTokens: 8192,
+        responseSchema: input.mode === "A" ? MODE_A_RESPONSE_SCHEMA : MODE_B_RESPONSE_SCHEMA,
+        maxOutputTokens: 16384,
+        temperature: input.attempt === 1 ? 0.3 : 0.15,
+        thinkingConfig: { thinkingBudget },
       },
     });
   } catch (error) {
@@ -1220,22 +1334,18 @@ function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs, uploadedVideo: G
   const historicalContext = formatHistoricalContext(inputs.historicalFindings);
   const efficiencyMetrics = calculateEfficiencyMetrics(inputs.raceEntries, inputs);
   const modeBKinematicProfile = mode === "B" ? computeLapKinematicProfile(inputs.raceEntries) : null;
-  const schema = `Return this JSON shape:
+  if (mode === "A") {
+    const modeASchema = `Return this JSON shape:
 {
-  "mode": "A or B",
-  "impression": "核心診斷結論。Use concise Traditional Chinese and Markdown bold when helpful.",
-  "stroke": "detected stroke or unknown",
-  "findings": [{"metaphor": "技術亮點或常見盲點的短標題", "analysis": "動作修正建議，包含問題點與生物力學原理"}],
-  "suggestions": [{"mnemonic": "專注訓練焦點口訣", "drill": {"name": "矯正分解動作名稱", "purpose": "該分解動作如何修復技術盲點"}}],
-  "metrics": {"swolf": 0, "dps": 0, "css": "CSS result", "finaPoints": 0, "analysis": "metric interpretation"},
-  "performanceMetrics": {"swolf": 0, "dps": 0, "css": "CSS result", "finaPoints": 0, "analysis": "metric interpretation"},
-  "trainingPlan": {"warmup": "warmup prescription", "drills": "technique drills", "mainSet": "main set prescription", "coolDown": "cool down prescription"},
-  "kinematicDiagnostics": {"phaseAnalysis": "階段切分分析（出發破水/穩態巡航/轉身過渡）", "pacingStrategy": "配速策略識別", "fatigueAssessment": "速度衰減 ΔV 與划水週期變化 ΔT 疲勞評估", "occlusionNote": "水花遮擋/單視角限制或空間標定說明（選填）", "estimatedStrokeRate": "觀察或推算之划頻/划水週期（選填）"},
+  "mode": "A",
+  "impression": "核心診斷結論（繁體中文，可使用 Markdown 粗體）",
+  "stroke": "偵測到的泳姿（例如：自由式）",
+  "findings": [{"metaphor": "技術亮點或常見盲點短標題", "analysis": "動作修正建議，含問題點與生物力學原理，務必標註 [MM:SS] 時間點"}],
+  "suggestions": [{"mnemonic": "一秒懂專注訓練口訣", "drill": {"name": "矯正分解動作名稱", "purpose": "該分解動作如何修復技術盲點"}}],
+  "kinematicDiagnostics": {"phaseAnalysis": "階段切分分析（出發破水/穩態巡航/轉身過渡，含 [MM:SS]）", "pacingStrategy": "配速與節奏策略識別", "fatigueAssessment": "速度衰減 ΔV 與划水週期變化 ΔT 疲勞評估", "occlusionNote": "水花遮擋/單視角限制或空間標定說明", "estimatedStrokeRate": "觀察或推算之划頻/划水週期（選填）"},
   "growthAdvice": "鼓勵式總結，只聚焦技術修正，不提供完整訓練菜單",
   "missingData": []
 }`;
-
-  if (mode === "A") {
     const kinematicBlock = inputs.kinematicProfile?.serializedTokens
       ? `\n\n【已標定之 2D 空間運動學序列化序列 (Homography / Distance Markers)】\n${inputs.kinematicProfile.serializedTokens}\n`
       : "\n\n【運動學序列狀態】本次未提供 4 點泳池 Homography 標定數據，請勿捏造 m/s 速度數值，改以影片 [MM:SS] 時段內的動作節奏與划水週期穩定度進行診斷。";
@@ -1244,15 +1354,31 @@ function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs, uploadedVideo: G
 
 ${PMC_VISION_LANGUAGE_MODE_A_PROMPT}
 
-${schema}
+${modeASchema}
 
 Mode A: swimming video technique diagnosis.
+Mode A strict output rules:
+- findings 必須包含 2～4 項具體動作診斷，每項 analysis 必須標註 [MM:SS] 時間點。
+- suggestions 必須包含 2～3 項針對性矯正分解動作。
+- kinematicDiagnostics 必填且不可省略（phaseAnalysis / pacingStrategy / fatigueAssessment / occlusionNote 皆須填寫）。
+- 所有內容一律使用台灣繁體中文，字串內部引用請用「」或『』，勿用未跳脫英文雙引號 "。
 Event or distance: ${inputs.event || "not provided"}
 User notes: ${inputs.textInput || "not provided"}
 Video state: ${buildVideoState(inputs, uploadedVideo)}${kinematicBlock}
 
 If a Gemini File URI is attached, inspect the video directly. Do not include complete workouts, set prescriptions, send-off intervals, lap counts, or heart-rate zone schedules.`;
   }
+
+  const modeBSchema = `Return this JSON shape:
+{
+  "mode": "B",
+  "stroke": "分析的泳姿（例如：自由式）",
+  "performanceMetrics": {"swolf": 0, "dps": 0, "css": "CSS result or null", "finaPoints": 0, "analysis": "流體力學與效率解讀（繁體中文）"},
+  "trainingPlan": {"warmup": "暖身課表", "drills": "技術練習", "mainSet": "主課表", "coolDown": "緩和"},
+  "kinematicDiagnostics": {"phaseAnalysis": "階段切分分析（出發/穩態/轉身）", "pacingStrategy": "配速策略識別", "fatigueAssessment": "速度衰減 ΔV 與划水週期變化 ΔT 疲勞評估", "occlusionNote": "此運動學曲線係依據各趟分段推算之說明", "estimatedStrokeRate": "推算之平均划頻/週期（選填）"},
+  "growthAdvice": "鼓勵式成長建議",
+  "missingData": []
+}`;
 
   const modeBKinematicBlock = modeBKinematicProfile?.serializedTokens
     ? `\n\n【後端計算之各趟運動學序列化序列 (Velocity & EMA Smoothing)】\n${modeBKinematicProfile.serializedTokens}\n`
@@ -1272,14 +1398,15 @@ ${MODE_B_HIGHLIGHTING_PROMPT}
 
 ${PMC_KINEMATIC_SERIALIZATION_MODE_B_PROMPT}
 
-${schema}
+${modeBSchema}
 
 Mode B: race or training data analysis.
 Mode B strict output rules:
 - Return valid JSON only.
 - performanceMetrics is required and must include swolf, dps, css, finaPoints, and analysis.
 - trainingPlan is required and must include warmup, drills, mainSet, and coolDown.
-- metrics must mirror performanceMetrics for backward compatibility.
+- kinematicDiagnostics is required and must include phaseAnalysis, pacingStrategy, fatigueAssessment, and occlusionNote.
+- 所有內容一律使用台灣繁體中文（嚴禁出現簡體字），字串內部引用請用「」或『』。
 - Base SWOLF and DPS on each lap's splits and strokeCounts. If a value must be estimated, explain the limitation in performanceMetrics.analysis and missingData.
 - If historicalFindings are provided, trainingPlan.drills must prioritize corrective drills from the Advanced Drill Mapping matrix above. Add the exact suffix "(Ref: Mode A)" only after the linked drill name inside trainingPlan.drills.
 ${formatEfficiencyMetricsForPrompt(efficiencyMetrics)}
@@ -1461,7 +1588,8 @@ function sanitizeJsonControlCharacters(value: string) {
   let inString = false;
   let escaped = false;
 
-  for (const char of value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i];
     if (escaped) {
       result += char;
       escaped = false;
@@ -1475,7 +1603,21 @@ function sanitizeJsonControlCharacters(value: string) {
     }
 
     if (char === "\"") {
-      inString = !inString;
+      if (inString) {
+        let j = i + 1;
+        while (j < value.length && /[\s\r\n\t]/.test(value[j])) {
+          j += 1;
+        }
+        const nextChar = j < value.length ? value[j] : "";
+        const isClosingQuote = nextChar === "" || nextChar === "," || nextChar === "}" || nextChar === "]" || nextChar === ":";
+        if (!isClosingQuote) {
+          result += "\\\"";
+          continue;
+        }
+        inString = false;
+      } else {
+        inString = true;
+      }
       result += char;
       continue;
     }

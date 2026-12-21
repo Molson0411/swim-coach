@@ -29,16 +29,24 @@ type AnalyzeInputs = {
   }[];
 };
 
-const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
+const MODE_A_RESPONSE_SCHEMA = {
   type: "OBJECT",
-  required: ["mode", "performanceMetrics", "trainingPlan", "growthAdvice", "missingData"],
+  required: [
+    "mode",
+    "impression",
+    "stroke",
+    "findings",
+    "suggestions",
+    "kinematicDiagnostics",
+    "growthAdvice",
+    "missingData",
+  ],
   properties: {
-    mode: { type: "STRING", enum: ["A", "B"] },
-    impression: { type: "STRING", nullable: true },
-    stroke: { type: "STRING", nullable: true },
+    mode: { type: "STRING", enum: ["A"] },
+    impression: { type: "STRING" },
+    stroke: { type: "STRING" },
     findings: {
       type: "ARRAY",
-      nullable: true,
       items: {
         type: "OBJECT",
         required: ["metaphor", "analysis"],
@@ -50,7 +58,6 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
     },
     suggestions: {
       type: "ARRAY",
-      nullable: true,
       items: {
         type: "OBJECT",
         required: ["mnemonic", "drill"],
@@ -67,25 +74,46 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
         },
       },
     },
-    metrics: {
+    kinematicDiagnostics: {
       type: "OBJECT",
-      nullable: true,
-      required: ["swolf", "dps", "css", "finaPoints", "analysis"],
+      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment", "occlusionNote"],
       properties: {
-        swolf: { type: "NUMBER" },
-        dps: { type: "NUMBER" },
-        css: { type: "STRING" },
-        finaPoints: { type: "NUMBER" },
-        analysis: { type: "STRING" },
+        phaseAnalysis: { type: "STRING" },
+        pacingStrategy: { type: "STRING" },
+        fatigueAssessment: { type: "STRING" },
+        occlusionNote: { type: "STRING" },
+        estimatedStrokeRate: { type: "STRING", nullable: true },
       },
     },
+    growthAdvice: { type: "STRING" },
+    missingData: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+  },
+} as const;
+
+const MODE_B_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  required: [
+    "mode",
+    "stroke",
+    "performanceMetrics",
+    "trainingPlan",
+    "kinematicDiagnostics",
+    "growthAdvice",
+    "missingData",
+  ],
+  properties: {
+    mode: { type: "STRING", enum: ["B"] },
+    stroke: { type: "STRING" },
     performanceMetrics: {
       type: "OBJECT",
       required: ["swolf", "dps", "css", "finaPoints", "analysis"],
       properties: {
-        swolf: { type: "NUMBER" },
-        dps: { type: "NUMBER" },
-        css: { type: "STRING" },
+        swolf: { type: "NUMBER", nullable: true },
+        dps: { type: "NUMBER", nullable: true },
+        css: { type: "STRING", nullable: true },
         finaPoints: { type: "NUMBER" },
         analysis: { type: "STRING" },
       },
@@ -102,13 +130,12 @@ const ANALYSIS_REPORT_RESPONSE_SCHEMA = {
     },
     kinematicDiagnostics: {
       type: "OBJECT",
-      nullable: true,
-      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment"],
+      required: ["phaseAnalysis", "pacingStrategy", "fatigueAssessment", "occlusionNote"],
       properties: {
         phaseAnalysis: { type: "STRING" },
         pacingStrategy: { type: "STRING" },
         fatigueAssessment: { type: "STRING" },
-        occlusionNote: { type: "STRING", nullable: true },
+        occlusionNote: { type: "STRING" },
         estimatedStrokeRate: { type: "STRING", nullable: true },
       },
     },
@@ -150,7 +177,9 @@ const SYSTEM_INSTRUCTION = `你是一位專業游泳教練與運動數據分析�
 - 只能輸出符合指定 schema 的 JSON，不要輸出 Markdown 或額外說明。
 - 若資料不足，請在 missingData 列出缺少項目，並根據已有資料給出保守建議。
 - 建議要具體、可執行，訓練菜單可使用「組數 x 距離 項目 @ 配速/休息」格式。
-【強制格式要求】：當你指出影片中的特定動作瑕疵或完美示範時，請「務必」標註精確的時間點。時間格式必須嚴格遵守 [MM:SS] 的括號格式。範例：『在 [00:12] 時，你的右手入水角度過大...』。`;
+【強制格式要求】：當你指出影片中的特定動作瑕疵或完美示範時，請「務必」標註精確的時間點。時間格式必須嚴格遵守 [MM:SS] 的括號格式。範例：『在 [00:12] 時，你的右手入水角度過大...』。
+【語言強制規範】：所有輸出文字必須 100% 使用台灣繁體中文（Traditional Chinese, zh-TW），嚴禁夾雜任何簡體字。
+【JSON 字串安全規範】：JSON 字串值內部若需引用詞語，請一律使用中文引號「」或『』，絕對不可在字串內部使用未跳脫的英文雙引號 "。`;
 
 const MODE_B_SPORTS_SCIENCE_PROMPT = `【角色與流體動力學解析基準 (Fluid Dynamics Baseline)】
 你是一名精通「流體動力學」與「游泳生物力學」的頂級 AI 國家隊教練。
@@ -425,45 +454,74 @@ export async function analyzeWithGemini(
     const videoUrl = inputs.videoUrl || inputs.videoFileUri || null;
     console.log("[後端追蹤] 準備送出的分析請求，是否包含影片:", !!videoUrl, "影片網址:", videoUrl);
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemInstruction }],
-          },
-          contents: [
-            {
-              role: "user",
-              parts,
+    let parsedReport: AnalysisReport | null = null;
+    let lastParseError: unknown = null;
+    const responseSchema = mode === "A" ? MODE_A_RESPONSE_SCHEMA : MODE_B_RESPONSE_SCHEMA;
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const thinkingBudget = attempt === 1 ? 1024 : (model.includes("pro") ? 512 : 0);
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: systemInstruction }],
             },
-          ],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseSchema: ANALYSIS_REPORT_RESPONSE_SCHEMA,
-            maxOutputTokens: 8192,
-          },
-        }),
+            contents: [
+              {
+                role: "user",
+                parts,
+              },
+            ],
+            generationConfig: {
+              responseMimeType: "application/json",
+              responseSchema,
+              maxOutputTokens: 16384,
+              temperature: attempt === 1 ? 0.3 : 0.15,
+              thinkingConfig: { thinkingBudget },
+            },
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(`Gemini API request failed (${response.status}): ${detail}`);
       }
-    );
 
-    if (!response.ok) {
-      const detail = await response.text();
-      throw new Error(`Gemini API request failed (${response.status}): ${detail}`);
+      const data = await response.json() as {
+        candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+      };
+      console.log(`[Gemini API] local attempt=${attempt} mode=${mode} finishReason=${data.candidates?.[0]?.finishReason || "unknown"}`);
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+
+      if (!text) {
+        lastParseError = new Error("Gemini API returned an empty response.");
+        continue;
+      }
+
+      try {
+        const candidate = parseGeminiJsonResponse(text);
+        if (mode === "A" && (!candidate.findings || candidate.findings.length === 0) && attempt === 1) {
+          parsedReport = candidate;
+          continue;
+        }
+        parsedReport = candidate;
+        break;
+      } catch (parseError) {
+        lastParseError = parseError;
+      }
     }
 
-    const data = await response.json() as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-
-    if (!text) {
-      throw new Error("Gemini API returned an empty response.");
+    if (!parsedReport) {
+      throw lastParseError instanceof Error
+        ? lastParseError
+        : new Error("Gemini returned invalid JSON after schema-guided parsing. Please retry or inspect server logs for the raw response.");
     }
 
-    return normalizeAnalysisReport(parseGeminiJsonResponse(text), mode, inputs);
+    return normalizeAnalysisReport(parsedReport, mode, inputs);
   } catch (error) {
     console.error("[Gemini API] local analyzeWithGemini failed:", error);
     throw error;
@@ -721,7 +779,8 @@ function sanitizeJsonControlCharacters(value: string) {
   let inString = false;
   let escaped = false;
 
-  for (const char of value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i];
     if (escaped) {
       result += char;
       escaped = false;
@@ -735,7 +794,21 @@ function sanitizeJsonControlCharacters(value: string) {
     }
 
     if (char === "\"") {
-      inString = !inString;
+      if (inString) {
+        let j = i + 1;
+        while (j < value.length && /[\s\r\n\t]/.test(value[j])) {
+          j += 1;
+        }
+        const nextChar = j < value.length ? value[j] : "";
+        const isClosingQuote = nextChar === "" || nextChar === "," || nextChar === "}" || nextChar === "]" || nextChar === ":";
+        if (!isClosingQuote) {
+          result += "\\\"";
+          continue;
+        }
+        inString = false;
+      } else {
+        inString = true;
+      }
       result += char;
       continue;
     }
