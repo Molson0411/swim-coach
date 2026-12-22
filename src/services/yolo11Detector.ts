@@ -402,8 +402,14 @@ function buildSwimmerTracks(
     return Math.max(maxA, area);
   }, 0.001);
 
+  const minDetForPrimary = Math.max(4, Math.floor(sampledCount * 0.12));
+  const hasLongTrack = stitched.some(
+    (tr) => tr.boxes.filter((b) => !b.interpolated).length >= minDetForPrimary
+  );
+  const minRequiredDet = hasLongTrack ? minDetForPrimary : 2;
+
   const scored: SwimmerTrack[] = stitched
-    .filter((tr) => tr.boxes.filter((b) => !b.interpolated).length >= Math.min(3, Math.max(2, Math.floor(sampledCount * 0.12))))
+    .filter((tr) => tr.boxes.filter((b) => !b.interpolated).length >= minRequiredDet)
     .map((tr) => {
       const realBoxes = tr.boxes.filter((b) => !b.interpolated);
       const detectedCount = realBoxes.length;
@@ -423,10 +429,14 @@ function buildSwimmerTracks(
         realBoxes.reduce((s, b) => s + (b.x2 - b.x1) * (b.y2 - b.y1), 0) /
         Math.max(1, detectedCount);
 
+      const globalCoverage = detectedCount / Math.max(1, sampledCount);
+      const spanCoverage = Math.min(1, (lastT - firstT) / Math.max(1, durationSec * 0.65));
       const score =
-        (trackingRatePct / 100) * 0.45
-        + (meanConfidencePct / 100) * 0.25
-        + Math.min(1, meanArea / maxAreaAcrossAll) * 0.30;
+        globalCoverage * 0.40
+        + spanCoverage * 0.20
+        + (trackingRatePct / 100) * 0.15
+        + (meanConfidencePct / 100) * 0.10
+        + Math.min(1, meanArea / maxAreaAcrossAll) * 0.15;
 
       return {
         id: tr.id,

@@ -1072,3 +1072,4 @@ npm.cmd run lint
 - **廣播跟拍鏡頭運動學校正**（`utils/kinematics.ts`）：加入 3 點質心平滑抑制單幀伸手抖動、區間鏡頭平移積分、起跳入水／水下滑行距離補償（`startDistOffsetM`），並以有號前進趨勢搭配兩輪物理速度上下限夾制，消除跟拍影片出現 `4–5.5 m/s` 異常峰值之問題；同步於 `api/analyze.ts` 與 `server/gemini.ts` 補充入水距離說明。
 - **單一整合播放器與暫停跳轉同步**（`src/components/KinematicProfilerPanel.tsx`、`src/components/KinematicReportSection.tsx`、`src/App.tsx`）：移除模式 A 輸入頁重複的純預覽 `<video>`，整合上傳進度徽章與「更換影片」按鈕至 YOLOv11 追蹤框播放器；輸入與報告 `<video>` 皆補上 `onSeeked` / `onLoadedData` 即時同步 SVG 追蹤框；報告橫幅明確標示「純量化數據驅動 Stage-3 診斷（未傳送原始影片供 AI 猜測）」。
 - **驗證結果**：`npm.cmd run lint`、API `tsc --noEmit`、`npx.cmd tsx test-kinematics.ts`（**7/7 通過**，Japan Open 跟拍模擬 `startDist=5.96m, mean=1.93m/s, peak=2.18m/s`）與 `npm.cmd run build` 皆通過。
+- **主目標覆蓋率排序優化**（`src/services/yolo11Detector.ts`）：提升最小偵測幀數門檻並加入全片覆蓋率（`globalCoverage`）與時間跨度（`spanCoverage`）權重，確保主目標自動鎖定完整趟次泳者而非末段短暫片段。
