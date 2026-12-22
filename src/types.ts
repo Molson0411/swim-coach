@@ -1,4 +1,4 @@
-import type { KinematicSummary } from '../utils/kinematics';
+import type { KinematicSummary, TrackedBoxSample } from '../utils/kinematics';
 
 export interface KinematicDiagnostics {
   phaseAnalysis: string;
@@ -8,7 +8,7 @@ export interface KinematicDiagnostics {
   estimatedStrokeRate?: string | null;
 }
 
-export type { KinematicSummary };
+export type { KinematicSummary, TrackedBoxSample };
 
 export interface KeypointData {
   frame: number;

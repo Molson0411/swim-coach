@@ -1385,6 +1385,9 @@ function AppContent() {
   const [currentReportVideoUrl, setCurrentReportVideoUrl] = useState<string | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [kinematicProfileA, setKinematicProfileA] = useState<KinematicSummary | null>(null);
+  const [isDetectingYolo, setIsDetectingYolo] = useState(false);
+  const [reportVideoTimeSec, setReportVideoTimeSec] = useState(0);
+  const [showYoloOverlay, setShowYoloOverlay] = useState(true);
   const [footerInfoTopic, setFooterInfoTopic] = useState<FooterInfoTopic | null>(null);
 
   // Mode B Inputs
@@ -2654,6 +2657,7 @@ function AppContent() {
                         <KinematicProfilerPanel
                           videoUrl={videoPreview}
                           onProfileChange={setKinematicProfileA}
+                          onDetectingChange={setIsDetectingYolo}
                         />
                       )}
 
@@ -2898,15 +2902,15 @@ function AppContent() {
                   ) : (
                     <button 
                       onClick={handleAnalyze}
-                      disabled={!isAuthenticated}
+                      disabled={!isAuthenticated || (mode === 'A' && isDetectingYolo)}
                       className={cn(
                         "w-full text-white py-6 rounded-full font-bold uppercase tracking-[0.3em] flex items-center justify-center gap-4",
-                        isAuthenticated
+                        isAuthenticated && !(mode === 'A' && isDetectingYolo)
                           ? "bg-[#2D3047] hover:bg-[#93B7BE] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg active:scale-95 shadow-lg shadow-ink/20"
                           : "bg-gray-400 opacity-50 cursor-not-allowed"
                       )}
                     >
-                      Start AI Analysis
+                      {mode === 'A' && isDetectingYolo ? 'YOLOv11 量化偵測計算中...' : 'Start AI Analysis'}
                     </button>
                   )}
                 </div>
@@ -2977,7 +2981,7 @@ function AppContent() {
                     <div className="space-y-12">
                       {currentReportVideoUrl && (
                         <section className="rounded-[2rem] border border-ink/10 bg-ink p-4 sm:p-6 text-white shadow-xl shadow-ink/10">
-                          <div className="overflow-hidden rounded-[1.5rem] border border-white/10 bg-black">
+                          <div className="relative overflow-hidden rounded-[1.5rem] border border-white/10 bg-black">
                             <video
                               ref={videoRef}
                               src={currentReportVideoUrl}
@@ -2985,7 +2989,57 @@ function AppContent() {
                               preload="metadata"
                               className="aspect-video w-full bg-black object-contain"
                               onLoadedMetadata={() => handlePlaybackRateChange(playbackRate)}
+                              onTimeUpdate={(e) => setReportVideoTimeSec(e.currentTarget.currentTime)}
                             />
+                            {showYoloOverlay && report.kinematicProfile?.trackedBoxes && report.kinematicProfile.trackedBoxes.length > 0 && (() => {
+                              const boxes = report.kinematicProfile.trackedBoxes;
+                              let active = boxes[0];
+                              let bestDiff = Math.abs(boxes[0].t - reportVideoTimeSec);
+                              for (let i = 1; i < boxes.length; i += 1) {
+                                const diff = Math.abs(boxes[i].t - reportVideoTimeSec);
+                                if (diff < bestDiff) {
+                                  bestDiff = diff;
+                                  active = boxes[i];
+                                }
+                              }
+                              const trail = boxes
+                                .filter((b) => b.t <= reportVideoTimeSec + 0.25)
+                                .map((b) => `${(((b.x1 + b.x2) / 2) * 100).toFixed(2)},${(((b.y1 + b.y2) / 2) * 100).toFixed(2)}`)
+                                .join(' ');
+                              return (
+                                <svg
+                                  viewBox="0 0 100 100"
+                                  preserveAspectRatio="none"
+                                  className="pointer-events-none absolute inset-x-0 top-0 bottom-12 w-full h-[calc(100%-3rem)]"
+                                >
+                                  {trail && (
+                                    <polyline points={trail} fill="none" stroke="#30BCED" strokeWidth="0.6" strokeOpacity="0.85" />
+                                  )}
+                                  {bestDiff <= 0.7 && (
+                                    <g>
+                                      <rect
+                                        x={active.x1 * 100}
+                                        y={active.y1 * 100}
+                                        width={(active.x2 - active.x1) * 100}
+                                        height={(active.y2 - active.y1) * 100}
+                                        fill="rgba(48, 188, 237, 0.14)"
+                                        stroke="#30BCED"
+                                        strokeWidth="0.7"
+                                      />
+                                      <text
+                                        x={active.x1 * 100}
+                                        y={Math.max(3.5, active.y1 * 100 - 1.0)}
+                                        fill="#30BCED"
+                                        fontSize="3"
+                                        fontWeight="bold"
+                                      >
+                                        YOLOv11 · {Math.round(active.conf * 100)}%
+                                      </text>
+                                    </g>
+                                  )}
+                                </svg>
+                              );
+                            })()}
                           </div>
                           <VideoRetentionAlert />
                           <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -2993,7 +3047,21 @@ function AppContent() {
                               <p className="text-[10px] font-bold uppercase tracking-[0.24em] text-accent">Playback Controls</p>
                               <h3 className="font-serif text-lg font-bold italic tracking-tight">專業播放控制面板</h3>
                             </div>
-                            <div className="flex gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {report.kinematicProfile?.trackedBoxes && report.kinematicProfile.trackedBoxes.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowYoloOverlay((v) => !v)}
+                                  className={cn(
+                                    "rounded-full px-3.5 py-2 text-[10px] font-bold tracking-wider transition-colors",
+                                    showYoloOverlay
+                                      ? "bg-accent text-ink"
+                                      : "bg-white/10 text-white hover:bg-accent hover:text-ink"
+                                  )}
+                                >
+                                  YOLOv11 偵測框：{showYoloOverlay ? '開啟' : '關閉'}
+                                </button>
+                              )}
                               {[1, 0.5, 0.25].map((rate) => (
                                 <button
                                   key={rate}

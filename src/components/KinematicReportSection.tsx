@@ -9,9 +9,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Activity, AlertTriangle, Gauge, Layers, TrendingDown } from 'lucide-react';
+import { Activity, AlertTriangle, Cpu, Gauge, Layers, TrendingDown } from 'lucide-react';
 import type { KinematicDiagnostics, KinematicSummary } from '../types';
-import { formatTimeMMSS } from '../../utils/kinematics';
+import { formatTimeMMSS, getPhaseLabelZh } from '../../utils/kinematics';
 
 interface KinematicReportSectionProps {
   kinematicProfile?: KinematicSummary | null;
@@ -38,6 +38,15 @@ export function KinematicReportSection({
       phase: sample.phase,
     }));
 
+  const calibrationLabel =
+    kinematicProfile?.calibrationMode === 'homography'
+      ? '4 點 Homography 透視標定'
+      : kinematicProfile?.calibrationMode === 'distance_markers'
+        ? '多點距離錨點校正'
+        : kinematicProfile?.cameraMotionMode === 'panning'
+          ? '自動水平鏡頭平移補償'
+          : '固定鏡頭自動比例量測';
+
   return (
     <section className="space-y-6 rounded-[2rem] border border-accent/20 bg-paper/40 p-5 sm:p-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -57,33 +66,86 @@ export function KinematicReportSection({
         )}
       </div>
 
+      {kinematicProfile?.detectorModel && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-ink px-4 py-3 text-[11px] font-bold text-white">
+          <Cpu className="w-4 h-4 text-accent shrink-0" />
+          <span>{kinematicProfile.detectorModel}</span>
+          <span className="text-white/40">|</span>
+          <span className="text-accent">追蹤率 {kinematicProfile.trackingRatePct ?? 0}%</span>
+          <span className="text-white/40">|</span>
+          <span>偵測 {kinematicProfile.detectedFrames ?? 0}/{kinematicProfile.sampledFrames ?? 0} 幀</span>
+          <span className="text-white/40">|</span>
+          <span>平均信心 {kinematicProfile.meanConfidencePct ?? 0}%</span>
+          <span className="text-white/40">|</span>
+          <span className="text-white/80">{calibrationLabel}</span>
+        </div>
+      )}
+
       {kinematicProfile && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
           <div className="rounded-2xl border border-ink/10 bg-white p-4 text-center shadow-sm">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-ink/45">Peak V̄ 峰值速度</p>
+            <p className="text-[10px] font-bold tracking-widest text-ink/45">Peak V̄ 峰值速度</p>
             <p className="mt-1 text-xl font-bold text-ink">{kinematicProfile.peakVelocityMps} m/s</p>
           </div>
           <div className="rounded-2xl border border-ink/10 bg-white p-4 text-center shadow-sm">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-ink/45">EMA Mean V̄</p>
+            <p className="text-[10px] font-bold tracking-widest text-ink/45">EMA Mean V̄</p>
             <p className="mt-1 text-xl font-bold text-ink">{kinematicProfile.meanVelocityMps} m/s</p>
           </div>
           <div className="rounded-2xl border border-ink/10 bg-white p-4 text-center shadow-sm">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-ink/45">ΔV 速度衰減</p>
+            <p className="text-[10px] font-bold tracking-widest text-ink/45">ΔV 速度衰減</p>
             <p className="mt-1 text-xl font-bold text-ink">{kinematicProfile.velocityAttenuationMps} m/s</p>
           </div>
           <div className="rounded-2xl border border-ink/10 bg-white p-4 text-center shadow-sm">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-ink/45">配速穩定度</p>
+            <p className="text-[10px] font-bold tracking-widest text-ink/45">配速穩定度</p>
             <p className="mt-1 text-xl font-bold text-ink">{kinematicProfile.velocityStabilityPct}%</p>
           </div>
         </div>
       )}
 
-      {kinematicProfile && kinematicProfile.strokeDurationDriftSec !== null && (
+      {kinematicProfile && (kinematicProfile.strokeDurationDriftSec !== null || kinematicProfile.estimatedStrokeRateSpm) && (
         <p className="text-xs font-bold text-ink/70 bg-white border border-ink/10 rounded-2xl px-4 py-2.5">
-          平均單次划水時間：{kinematicProfile.meanStrokeDurationSec ?? '--'} 秒 · 後段划水週期變化 ΔT：
-          {kinematicProfile.strokeDurationDriftSec >= 0 ? '+' : ''}
-          {kinematicProfile.strokeDurationDriftSec} 秒
+          {kinematicProfile.estimatedStrokeRateSpm ? `量化划頻：${kinematicProfile.estimatedStrokeRateSpm} 划/分 · ` : ''}
+          平均單次划水時間：{kinematicProfile.meanStrokeDurationSec ?? '--'} 秒
+          {kinematicProfile.strokeDurationDriftSec !== null && (
+            <> · 後段划水週期變化 ΔT：{kinematicProfile.strokeDurationDriftSec >= 0 ? '+' : ''}{kinematicProfile.strokeDurationDriftSec} 秒</>
+          )}
+          {kinematicProfile.estimatedDpsM ? ` · 估算 eDPS：${kinematicProfile.estimatedDpsM} m/划` : ''}
         </p>
+      )}
+
+      {kinematicProfile?.segments && kinematicProfile.segments.length > 0 && (
+        <div className="overflow-x-auto rounded-2xl border border-ink/10 bg-white shadow-sm">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-ink/10 bg-paper/70 text-[10px] uppercase tracking-widest text-ink/50">
+              <tr>
+                <th className="px-4 py-3">分段</th>
+                <th className="px-4 py-3">時間區間</th>
+                <th className="px-4 py-3">距離區間</th>
+                <th className="px-4 py-3">階段</th>
+                <th className="px-4 py-3">均速</th>
+                <th className="px-4 py-3">峰值</th>
+                <th className="px-4 py-3">YOLOv11 信心</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-ink/5">
+              {kinematicProfile.segments.map((seg) => (
+                <tr key={seg.label} className="hover:bg-paper/40">
+                  <td className="px-4 py-2.5 font-bold text-ink">{seg.label}</td>
+                  <td className="px-4 py-2.5 font-mono">
+                    {renderText(`[${formatTimeMMSS(seg.startTimeSec)}]`)} – {formatTimeMMSS(seg.endTimeSec)}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-ink/70">
+                    {seg.startDistM.toFixed(1)}m → {seg.endDistM.toFixed(1)}m
+                  </td>
+                  <td className="px-4 py-2.5 font-bold text-accent">{getPhaseLabelZh(seg.phase)}</td>
+                  <td className="px-4 py-2.5 font-bold text-ink">{seg.meanVelocityMps.toFixed(2)} m/s</td>
+                  <td className="px-4 py-2.5 text-ink/70">{seg.peakVelocityMps.toFixed(2)} m/s</td>
+                  <td className="px-4 py-2.5 text-ink/70">{seg.meanConfPct.toFixed(1)}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {chartData.length >= 2 && (
@@ -173,7 +235,7 @@ export function KinematicReportSection({
         <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs leading-relaxed text-amber-900">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
           <div>
-            <span className="font-bold">水花遮擋與視角備註：</span>
+            <span className="font-bold">水花遮擋與量化限制備註：</span>
             {renderText(kinematicDiagnostics.occlusionNote)}
           </div>
         </div>

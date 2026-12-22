@@ -444,6 +444,33 @@ const PMC_VISION_LANGUAGE_MODE_A_PROMPT = `【PMC13625447 視覺-語言運動學
    - 若下方提供 [KINEMATIC_STREAM]（來自 4 點泳池 Homography 空間轉換與 EMA 平滑速度 V̄t），請在 pacingStrategy 與 fatigueAssessment 中直接引用真實的 peak_v、mean_v、attenuation_dv (ΔV) 與 drift_dt_stroke (ΔT)，精準指出在哪個時段出現推進衰減或代謝疲勞徵兆。
    - 若未提供 [KINEMATIC_STREAM]，請透過前後 [MM:SS] 時段的划水週期與打腿節奏變化做相對評估，嚴禁捏造未經標定的 m/s 速度數值，並在 occlusionNote 說明「可展開 2D 泳池 4 點空間標定工具以解鎖公尺級 m/s 速度曲線」。`;
 
+const PMC_YOLOV11_QUANTITATIVE_MODE_A_PROMPT = `【PMC13625447 第三階段：純量化運動學語意轉譯 (Eq. 9 Quantitative LLM Interpreter)】
+本次分析已由瀏覽器端的 **Splash-Augmented YOLOv11n-Swim ONNX** 目標偵測與追蹤管線完成第一階段偵測與第二階段純數學量化計算。
+你**未觀看**且**不應假裝觀看**原始影片像素畫面；你的唯一任務是「嚴格依據下方 YOLOv11 量化數據」產出可執行的繁體中文教練診斷報告：
+
+1. 證據與數據優先原則（嚴格反幻覺）：
+   - 所有數據（速度 m/s、速度衰減 ΔV、穩定度 %、追蹤率 %、平均偵測信心 %、估算划頻 SPM、單次划水週期秒數、週期變化 ΔT、估算 eDPS、分段均速/峰值與 [MM:SS] 時間區間）皆必須直接來自下方量化報表。
+   - **嚴禁捏造** 2D 邊界框運動學無法量測的 3D 水下關節細節（例如：絕對不可說「你的水下手掌內旋了 15 度」或「水下右肘彎曲角度太小」），請改用量化指標與生物力學推論（例如：「在 [00:07]-[00:10] 區段速度由峰值下滑 0.42 m/s，同時估算划水週期拉長，顯示推進效率衰減，建議檢查抓水支撐與核心水平穩定度」）。
+
+2. 自然語言規範（禁止輸出內部程式碼變數名）：
+   - **絕對禁止**在報告文字中出現 KINEMATIC_STREAM、peak_v、mean_v、min_v、attenuation_dv、stability_pct、drift_dt_stroke、auto_camera_compensated 等內部鍵值名稱。
+   - 請一律使用自然繁體中文運動科學術語（例如：峰值平滑速度 3.23 m/s、速度衰減 0.69 m/s、追蹤率 96.2%）。
+   - 描述空間校正方式時，請嚴格對應下方「空間校正模式」的實際值：
+     - 若為 auto_camera_compensated：寫「自動水平鏡頭平移補償校正」
+     - 若為 homography：寫「4 點泳池平面 Homography 透視標定」
+     - 若為 distance_markers：寫「多點距離錨點校正」
+
+3. 報告欄位要求：
+   - impression：一句話總結 YOLOv11 量化結果呈現的最大強項與速度衰減/穩定度痛點。
+   - findings：必須包含 **2～4 項**量化診斷發現，每項 analysis **必須標註具體 [MM:SS] 時間點並引用實際量化數值**（如均速、衰減幅度、穩定度或偵測信心驟降的水花干擾時段）。
+   - suggestions：必須包含 **2～3 項**對應上述量化痛點的分解矯正動作與口訣（不可提供完整趟數菜單或出發秒數）。
+   - kinematicDiagnostics：
+     - phaseAnalysis：依據分段量化表切分出發破水、穩態巡航、轉身過渡表現（含 [MM:SS] 與各段均速/峰值）。
+     - pacingStrategy：根據峰值、均速、最低速度與配速穩定度判讀配速策略。
+     - fatigueAssessment：根據速度衰減 ΔV 與划水週期變化 ΔT（以及 eDPS 若有）評估後段推進維持度與疲勞趨勢。
+     - occlusionNote：必須明確揭露 YOLOv11 追蹤率、平均偵測信心、失鎖秒數、實際空間校正模式，以及單視角 2D 框選偵測的物理限制（若部分分段信心較低，請標示可能受水花遮擋干擾）。
+     - estimatedStrokeRate：若有估算划頻請填入（例如「約 42.5 划/分（eDPS 2.15 m/划）」），若無則填 null。`;
+
 const PMC_KINEMATIC_SERIALIZATION_MODE_B_PROMPT = `【PMC13625447 序列化運動學配速與疲勞診斷】
 若下方附有 [KINEMATIC_STREAM]（由後端依各趟分段計算瞬時均速 Vt 與 EMA 平滑速度 V̄t），請務必產出 kinematicDiagnostics：
 - phaseAnalysis：解析出發段 (Start)、中段巡航與轉身過渡段 (Turn) 的速度保持與銜接表現。
@@ -586,8 +613,14 @@ async function analyzeWithGemini(
       throw error;
     }
 
-    if (mode === "A") {
+    const hasYoloQuantitativeTelemetry =
+      mode === "A"
+      && Boolean(inputs.kinematicProfile?.detectorModel && inputs.kinematicProfile?.serializedTokens);
+
+    if (mode === "A" && !hasYoloQuantitativeTelemetry) {
       uploadedVideo = await uploadVideoToGeminiFile(ai, inputs);
+    } else if (hasYoloQuantitativeTelemetry) {
+      console.log("[PMC13625447 Stage-3] Using YOLOv11 quantitative telemetry ONLY — skipping raw video upload to Gemini.");
     }
 
     const contents = uploadedVideo?.uri
@@ -1346,9 +1379,32 @@ function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs, uploadedVideo: G
   "growthAdvice": "鼓勵式總結，只聚焦技術修正，不提供完整訓練菜單",
   "missingData": []
 }`;
+    const hasYoloQuantitativeTelemetry = Boolean(
+      inputs.kinematicProfile?.detectorModel && inputs.kinematicProfile?.serializedTokens
+    );
+
+    if (hasYoloQuantitativeTelemetry) {
+      return `${PMC_YOLOV11_QUANTITATIVE_MODE_A_PROMPT}
+
+${modeASchema}
+
+Mode A (PMC13625447 3-Stage YOLOv11 Quantitative Mode):
+Mode A strict output rules:
+- findings 必須包含 2～4 項具體量化診斷，每項 analysis 必須標註 [MM:SS] 時間點並引用真實量化數值。
+- suggestions 必須包含 2～3 項針對性矯正分解動作（不可提供完整訓練菜單、組數或出發秒數）。
+- kinematicDiagnostics 必填且不可省略（phaseAnalysis / pacingStrategy / fatigueAssessment / occlusionNote 皆須填寫）。
+- 所有內容一律使用台灣繁體中文，嚴禁輸出內部變數名（如 KINEMATIC_STREAM、peak_v、mean_v、attenuation_dv），字串內部引用請用「」或『』。
+游泳項目：${inputs.event || "未提供"}
+使用者補充說明：${inputs.textInput || "未提供"}
+空間目標鎖定說明：${inputs.targetDescription || "自動追蹤最顯著前景泳者"}
+
+【YOLOv11n-Swim 自動偵測與第二階段純數學量化運動學報表】
+${inputs.kinematicProfile!.serializedTokens}`;
+    }
+
     const kinematicBlock = inputs.kinematicProfile?.serializedTokens
-      ? `\n\n【已標定之 2D 空間運動學序列化序列 (Homography / Distance Markers)】\n${inputs.kinematicProfile.serializedTokens}\n`
-      : "\n\n【運動學序列狀態】本次未提供 4 點泳池 Homography 標定數據，請勿捏造 m/s 速度數值，改以影片 [MM:SS] 時段內的動作節奏與划水週期穩定度進行診斷。";
+      ? `\n\n【已標定之 2D 空間運動學序列化序列】\n${inputs.kinematicProfile.serializedTokens}\n`
+      : "\n\n【運動學序列狀態】本次未提供 2D 空間標定數據，請勿捏造 m/s 速度數值，改以影片 [MM:SS] 時段內的動作節奏與划水週期穩定度進行診斷。";
 
     return `${OLYMPIC_TECHNIQUE_PROMPT}
 
@@ -1361,7 +1417,7 @@ Mode A strict output rules:
 - findings 必須包含 2～4 項具體動作診斷，每項 analysis 必須標註 [MM:SS] 時間點。
 - suggestions 必須包含 2～3 項針對性矯正分解動作。
 - kinematicDiagnostics 必填且不可省略（phaseAnalysis / pacingStrategy / fatigueAssessment / occlusionNote 皆須填寫）。
-- 所有內容一律使用台灣繁體中文，字串內部引用請用「」或『』，勿用未跳脫英文雙引號 "。
+- 所有內容一律使用台灣繁體中文，嚴禁輸出內部變數名，字串內部引用請用「」或『』，勿用未跳脫英文雙引號 "。
 Event or distance: ${inputs.event || "not provided"}
 User notes: ${inputs.textInput || "not provided"}
 Video state: ${buildVideoState(inputs, uploadedVideo)}${kinematicBlock}

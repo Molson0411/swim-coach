@@ -1038,3 +1038,31 @@ npm.cmd run lint
 - `callGeminiWithCatch` 加上 `thinkingBudget` 上限、`maxOutputTokens: 16384`、最多 2 次自動重試（含空 `findings` 與 JSON 解析失敗重試），並於 `sanitizeJsonControlCharacters` 修復字串內未跳脫的英文雙引號。
 - 強化繁體中文（`zh-TW`）規範與友善翻譯 Gemini `402` / `429` / `503` / `invalid JSON` 錯誤訊息，前端錯誤 Toast 加入 160 字截斷避免版面溢出。
 - `UPLOAD COMPLETE` 徽章移至左上角（`top-4 left-4`）不遮擋播放鍵；移除 `EMA 平滑係數 γ` 與圖表標題 `Vt / V̄t / m/s` 的 `uppercase` 樣式；調整 Recharts Y 軸寬度與上下邊距避免刻度貼邊。
+
+## 2026-12-22 Splash-Augmented YOLOv11 ONNX & Quantitative Kinematic Pipeline
+
+將模式 A 升級為完全遵循 [PMC13625447](https://pmc.ncbi.nlm.nih.gov/articles/PMC13625447/) 的三階段量化分析架構（**YOLOv11 目標偵測與追蹤 → 純數學運動學量化 → 純數據驅動 LLM 報告轉譯**），不再將原始影片交由 Gemini「看畫面猜測」。
+
+### Stage 1：瀏覽器端 Splash-Augmented YOLOv11n-Swim ONNX 偵測與追蹤
+- 新增 `public/models/yolo11n-swim.onnx`（10.13 MB，`opset 17`，輸入 `[1, 3, 640, 640]`、輸出 `[1, 5, 8400]`）：
+  - 以論文官方開源資料集 `T-bjq/sw-data`（145 張泳池影像，切分 train 123 / val 22）搭配多尺度選手裁切（2.5x、4.5x）、近景泳池訓練幀與論文 Eq. 1 Perlin-noise 水花注入增強（共 512 張訓練圖）進行 18 epochs `freeze=10` 微調訓練。
+  - 驗證集指標（22 張 / 170 實例）：Precision **0.8097**、Recall **0.7412**、mAP@0.5 **0.8448**、mAP@0.5:0.95 **0.3332**。
+  - 未見過之 Japan Open 50m 自由式影片盲測（48 幀 @ 4 FPS，`2s–14s`）：`conf ≥ 0.20` 偵測率 **89.6% (43/48)**、`conf ≥ 0.35` 偵測率 **85.4% (41/48)**、平均最高信心度 **50.1%**。
+- 自託管單執行緒 SIMD WebAssembly ONNX Runtime（`onnxruntime-web@^1.21.0`）：將 `ort-wasm-simd-threaded.wasm`（12.08 MB）與 `ort-wasm-simd-threaded.mjs`（26 KB）置於 `public/ort/`，免除外部 CDN 與 COOP/COEP 限制（避免影響 Firebase Google 登入彈窗），並更新 `vercel.json` 路由排除 `/models/` 與 `/ort/`。
+- 新增 `src/services/yolo11Detector.ts`：支援 `640×640` letterbox 前處理、畫面上緣池岸／看台 1D 水平鏡頭平移補償（camera-pan estimation）、`[1, 5, 8400]` 張量解碼與 NMS，以及受 ByteTrack 啟發之信心強化雙階段多選手追蹤與互動式目標選手切換。
+
+### Stage 2：純數學運動學量化計算與視覺化疊加
+- 更新 `utils/kinematics.ts` 與 `src/types.ts`：新增 `computeYoloKinematicProfile`，純數學計算 YOLOv11 追蹤率（%）、遺失秒數、平均信心度（%）、鏡頭平移補償後之公尺級位移、Eq. 6 Homography、Eq. 7 瞬時速度 $V_t$、Eq. 8 EMA 平滑速度 $\bar{V}_t$、速度衰減 $\Delta V$、4 段配速量化分段表（`segments`）、邊界框長寬比震盪划頻（`estimatedStrokeRateSpm`）與預估划距（`estimatedDpsM`）、自動階段標記與壓縮軌跡 `trackedBoxes`。
+- 更新 `src/components/KinematicProfilerPanel.tsx`、`src/components/KinematicReportSection.tsx` 與 `src/App.tsx`：
+  - 選擇影片後自動執行瀏覽器端 YOLOv11 掃描並顯示進度條；掃描期間鎖定「開始 AI 分析」按鈕。
+  - 於模式 A 預覽與報告 `<video>` 播放器即時疊加 SVG 追蹤框與移動軌跡（可點擊切換目標選手、可開關追蹤框疊加）。
+  - 顯示 6 張 YOLOv11 量化指標卡（`YOLOv11 追蹤率`、`平均偵測信心`、`Peak V̄`、`Mean V̄`、`速度衰減 ΔV`、`量化划頻 / eDPS`）與 4 段量化分段表。
+
+### Stage 3：純數據驅動之語意報告轉譯（不傳送原始影片）
+- 更新 `api/analyze.ts` 與 `server/gemini.ts`：當模式 A 帶有 `inputs.kinematicProfile?.detectorModel && inputs.kinematicProfile?.serializedTokens` 時，跳過 `uploadVideoToGeminiFile`（不上傳原始影片至 Gemini），改以 `PMC_YOLOV11_QUANTITATIVE_MODE_A_PROMPT` 嚴格將 YOLOv11 量化數據轉譯為繁體中文運動科學報告，禁止捏造未量測的 3D 關節角度或輸出內部變數名稱。
+
+### 驗證結果
+- `npm.cmd run lint`（`tsc --noEmit`）：通過。
+- API `tsc --noEmit`（`api/analyze.ts`、`api/cors.ts`、`api/files/start-upload.ts`、`api/reports/[id]/status.ts`、`utils/kinematics.ts`）：通過。
+- `npx.cmd tsx test-kinematics.ts`：6/6 通過（含 YOLOv11 量化遙測測試 `SPM=51.3, eDPS=2.44m, trackingRate=96%`）。
+- `npm.cmd run build`（`vite build`）：通過，確認 `dist/models/yolo11n-swim.onnx`、`dist/ort/ort-wasm-simd-threaded.{wasm,mjs}` 完整打包。

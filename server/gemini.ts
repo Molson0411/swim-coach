@@ -292,6 +292,22 @@ function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs) {
 }`;
 
   if (mode === "A") {
+    const hasYoloQuantitativeTelemetry = Boolean(
+      inputs.kinematicProfile?.detectorModel && inputs.kinematicProfile?.serializedTokens
+    );
+    if (hasYoloQuantitativeTelemetry) {
+      return `${schema}
+
+輸入模式 A（PMC13625447 第三階段：純量化 YOLOv11 數據語意轉譯）
+你必須「僅依據」下方 YOLOv11 量化數據產出診斷，嚴禁捏造未出現在數據內的 3D 關節細節，亦嚴禁輸出內部變數名（如 peak_v / KINEMATIC_STREAM）。
+所有 findings 必須標註 [MM:SS] 時間點並引用真實量化數值，kinematicDiagnostics 必填且一律使用台灣繁體中文。
+游泳項目：${inputs.event || "未提供"}
+使用者補充描述：${inputs.textInput || "未提供"}
+
+【YOLOv11n-Swim 量化運動學報表】
+${inputs.kinematicProfile!.serializedTokens}`;
+    }
+
     const kinematicBlock = inputs.kinematicProfile?.serializedTokens
       ? `\n\n【已標定之 2D 空間運動學序列化序列】\n${inputs.kinematicProfile.serializedTokens}`
       : "\n\n【運動學序列狀態】本次未提供 4 點泳池 Homography 標定數據，請勿捏造 m/s 速度數值，改以 [MM:SS] 時段內的節奏變化診斷。";
@@ -423,11 +439,15 @@ export async function analyzeWithGemini(
     const requestedStrokeType = resolveRequestedStrokeType(mode, inputs);
     const systemInstruction = await buildSystemInstruction(requestedStrokeType, buildTargetTrackingInstruction(inputs));
 
-    if (inputs.videoFileName) {
+    const hasYoloQuantitativeTelemetry =
+      mode === "A"
+      && Boolean(inputs.kinematicProfile?.detectorModel && inputs.kinematicProfile?.serializedTokens);
+
+    if (!hasYoloQuantitativeTelemetry && inputs.videoFileName) {
       await waitForGeminiFileActive(inputs.videoFileName);
     }
 
-    if (inputs.videoFileUri) {
+    if (!hasYoloQuantitativeTelemetry && inputs.videoFileUri) {
       parts.push({
         file_data: {
           mime_type: inputs.videoMimeType || "video/mp4",
@@ -436,7 +456,7 @@ export async function analyzeWithGemini(
       });
     }
 
-    if (inputs.videoBase64) {
+    if (!hasYoloQuantitativeTelemetry && inputs.videoBase64) {
       parts.push({
         inline_data: {
           mime_type: "video/mp4",
@@ -445,7 +465,7 @@ export async function analyzeWithGemini(
       });
     }
 
-    if (!inputs.videoFileUri && !inputs.videoBase64 && inputs.videoUrl) {
+    if (!hasYoloQuantitativeTelemetry && !inputs.videoFileUri && !inputs.videoBase64 && inputs.videoUrl) {
       parts.push(await buildInlineVideoPartFromUrl(inputs.videoUrl, inputs.videoMimeType || "video/mp4"));
     }
 
