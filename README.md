@@ -1066,3 +1066,9 @@ npm.cmd run lint
 - API `tsc --noEmit`（`api/analyze.ts`、`api/cors.ts`、`api/files/start-upload.ts`、`api/reports/[id]/status.ts`、`utils/kinematics.ts`）：通過。
 - `npx.cmd tsx test-kinematics.ts`：6/6 通過（含 YOLOv11 量化遙測測試 `SPM=51.3, eDPS=2.44m, trackingRate=96%`）。
 - `npm.cmd run build`（`vite build`）：通過，確認 `dist/models/yolo11n-swim.onnx`、`dist/ort/ort-wasm-simd-threaded.{wasm,mjs}` 完整打包。
+
+### 同日校正更新（跟拍鏡頭速度正規化、軌跡縫合與單一播放器疊加）
+- **追蹤片段縫合與跳台分離**（`src/services/yolo11Detector.ts`）：排除起跳台上直立選手（改記 `firstBlockTimeSec` 供入水滑行距離推算）、改用中段背景帶（避開靜態計分板）搭配水平梯度門檻估算 1D 鏡頭平移、阻尼化預測外推並新增 `stitchTrackFragments` 縫合短缺口（`<= 1.2s` 線性插值供 SVG 平滑顯示；追蹤率改以實際入水視窗計算）。
+- **廣播跟拍鏡頭運動學校正**（`utils/kinematics.ts`）：加入 3 點質心平滑抑制單幀伸手抖動、區間鏡頭平移積分、起跳入水／水下滑行距離補償（`startDistOffsetM`），並以有號前進趨勢搭配兩輪物理速度上下限夾制，消除跟拍影片出現 `4–5.5 m/s` 異常峰值之問題；同步於 `api/analyze.ts` 與 `server/gemini.ts` 補充入水距離說明。
+- **單一整合播放器與暫停跳轉同步**（`src/components/KinematicProfilerPanel.tsx`、`src/components/KinematicReportSection.tsx`、`src/App.tsx`）：移除模式 A 輸入頁重複的純預覽 `<video>`，整合上傳進度徽章與「更換影片」按鈕至 YOLOv11 追蹤框播放器；輸入與報告 `<video>` 皆補上 `onSeeked` / `onLoadedData` 即時同步 SVG 追蹤框；報告橫幅明確標示「純量化數據驅動 Stage-3 診斷（未傳送原始影片供 AI 猜測）」。
+- **驗證結果**：`npm.cmd run lint`、API `tsc --noEmit`、`npx.cmd tsx test-kinematics.ts`（**7/7 通過**，Japan Open 跟拍模擬 `startDist=5.96m, mean=1.93m/s, peak=2.18m/s`）與 `npm.cmd run build` 皆通過。

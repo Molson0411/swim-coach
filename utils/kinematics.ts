@@ -136,6 +136,8 @@ export interface YoloKinematicInput {
   calibratedWidthM?: number;
   emaGamma?: number;
   detectorModel?: string;
+  clipDurationSec?: number;
+  firstBlockTimeSec?: number | null;
 }
 
 export interface LapKinematicEntry {
@@ -512,13 +514,11 @@ export function computeYoloKinematicProfile(input: YoloKinematicInput): Kinemati
       ? input.emaGamma
       : 0.4;
 
-  const panMap = new Map<number, number>();
+  const cameraPanList = [...(input.cameraPan || [])].sort((a, b) => a.t - b.t);
   let absPanSum = 0;
-  for (const pan of input.cameraPan || []) {
-    panMap.set(roundTo(pan.t, 2), pan.deltaCamX);
+  for (const pan of cameraPanList) {
     absPanSum += Math.abs(pan.deltaCamX);
   }
-  const cameraMotionMode: "fixed" | "panning" = absPanSum > 0.08 ? "panning" : "fixed";
 
   let calibrationMode: CalibrationMode = input.calibrationMode || "auto_camera_compensated";
   let H: Matrix3x3 | null = null;
@@ -540,14 +540,39 @@ export function computeYoloKinematicProfile(input: YoloKinematicInput): Kinemati
     }
   }
 
-  // Step 1: Compute raw per-step displacement in either real meters (homography) or compensated normalized units
+  // Step 1: 3-point centroid smoothing to suppress single-frame arm-reach bbox jitter
+  const cxRaw = boxes.map((b) => (b.x1 + b.x2) / 2);
+  const cyRaw = boxes.map((b) => (b.y1 + b.y2) / 2);
+  const n = boxes.length;
+  const cxSmooth = cxRaw.map((v, i) => 0.25 * cxRaw[Math.max(0, i - 1)] + 0.5 * v + 0.25 * cxRaw[Math.min(n - 1, i + 1)]);
+  const cySmooth = cyRaw.map((v, i) => 0.25 * cyRaw[Math.max(0, i - 1)] + 0.5 * v + 0.25 * cyRaw[Math.min(n - 1, i + 1)]);
+
+  const cameraMotionMode: "fixed" | "panning" =
+    absPanSum > 0.06 || Math.abs(cxSmooth[n - 1] - cxSmooth[0]) < 0.30 ? "panning" : "fixed";
+
+  // Integrate camera pan across each step interval [prev.t, curr.t]
+  const intervalCamDx: number[] = [0];
+  let totalCamPanX = 0;
+  for (let i = 1; i < n; i += 1) {
+    const prevT = boxes[i - 1].t;
+    const currT = boxes[i].t;
+    let sumPan = 0;
+    for (const pan of cameraPanList) {
+      if (pan.t > prevT + 1e-4 && pan.t <= currT + 1e-4) {
+        sumPan += pan.deltaCamX;
+      }
+    }
+    intervalCamDx.push(sumPan);
+    totalCamPanX += sumPan;
+  }
+
   const rawSteps: { dt: number; rawDisp: number; poolPt: Point2D | null; cx: number; cy: number; bw: number; bh: number }[] = [];
   let prevPoolPt: Point2D | null = null;
 
-  for (let i = 0; i < boxes.length; i += 1) {
+  for (let i = 0; i < n; i += 1) {
     const b = boxes[i];
-    const cx = (b.x1 + b.x2) / 2;
-    const cy = (b.y1 + b.y2) / 2;
+    const cx = cxSmooth[i];
+    const cy = cySmooth[i];
     const bw = Math.max(0.005, b.x2 - b.x1);
     const bh = Math.max(0.005, b.y2 - b.y1);
 
@@ -561,8 +586,6 @@ export function computeYoloKinematicProfile(input: YoloKinematicInput): Kinemati
 
     const prev = boxes[i - 1];
     const dt = Math.max(0.05, b.t - prev.t);
-    const prevCx = (prev.x1 + prev.x2) / 2;
-    const prevCy = (prev.y1 + prev.y2) / 2;
 
     if (calibrationMode === "homography" && H) {
       const poolPt = projectPointWithHomography(H, { x: cx, y: cy });
@@ -573,25 +596,41 @@ export function computeYoloKinematicProfile(input: YoloKinematicInput): Kinemati
       prevPoolPt = poolPt;
       rawSteps.push({ dt, rawDisp, poolPt, cx, cy, bw, bh });
     } else {
-      // Camera-pan compensated horizontal progression (plus minor vertical dive component)
-      const camDx = panMap.get(roundTo(b.t, 2)) || 0;
-      const dx = (cx - prevCx) - camDx;
-      const dy = (cy - prevCy) * 0.25;
-      // Floor tiny noise jitter using box-relative movement
-      const mag = Math.sqrt(dx * dx + dy * dy);
-      const rawDisp = Math.max(mag, 0.002 * dt);
-      rawSteps.push({ dt, rawDisp, poolPt: null, cx, cy, bw, bh });
+      const camDx = intervalCamDx[i];
+      const dx = (cx - cxSmooth[i - 1]) - camDx;
+      const dy = (cy - cySmooth[i - 1]) * 0.2;
+      rawSteps.push({ dt, rawDisp: Math.hypot(dx, dy), poolPt: null, cx, cy, bw, bh });
     }
   }
 
-  // Step 2: Scale displacement to physical meters
-  let cumulativeDistM: number[] = [0];
-  let segmentDistsM: number[] = [0];
+  // Step 2: Scale displacement to physical meters with dive offset & tracking-camera regularization
+  const tFirst = boxes[0].t;
+  const tLast = boxes[n - 1].t;
+  const trackSpanSec = Math.max(0.5, tLast - tFirst);
+
+  let startDistOffsetM = 0;
+  let trackedSpanDistM = calibratedLengthM;
+  if (
+    calibrationMode === "auto_camera_compensated"
+    && tFirst > 1.8
+    && (input.firstBlockTimeSec != null || (input.clipDurationSec && trackSpanSec < input.clipDurationSec * 0.82))
+  ) {
+    const diveStartSec =
+      input.firstBlockTimeSec != null
+        ? Math.min(tFirst - 0.5, input.firstBlockTimeSec + 0.8)
+        : Math.max(0.8, tFirst - 2.6);
+    const underwaterSec = Math.max(0, Math.min(3.2, tFirst - diveStartSec));
+    startDistOffsetM = calibratedLengthM * (underwaterSec * 1.15) / (trackSpanSec + underwaterSec * 1.15);
+    trackedSpanDistM = Math.max(2, calibratedLengthM - startDistOffsetM);
+  }
+
+  const cumulativeDistM: number[] = [startDistOffsetM];
+  const segmentDistsM: number[] = [0];
 
   if (calibrationMode === "homography" && H) {
     let total = 0;
     for (let i = 1; i < rawSteps.length; i += 1) {
-      const d = Math.min(rawSteps[i].rawDisp, 4.5 * rawSteps[i].dt);
+      const d = Math.min(rawSteps[i].rawDisp, 3.35 * rawSteps[i].dt);
       total += d;
       segmentDistsM.push(d);
       cumulativeDistM.push(total);
@@ -613,20 +652,47 @@ export function computeYoloKinematicProfile(input: YoloKinematicInput): Kinemati
       cumulativeDistM.push(total);
     }
   } else {
-    // Auto camera-compensated scaling across calibratedLengthM (e.g. 25m)
-    // Regularize extreme outliers (e.g. jump on camera cut) via median clamping
-    const stepSpeeds = rawSteps.slice(1).map((r) => r.rawDisp / r.dt);
-    const sortedSpeeds = [...stepSpeeds].sort((a, b) => a - b);
-    const medianSpeed = sortedSpeeds[Math.floor(sortedSpeeds.length / 2)] || 0.01;
-    const clampedDisps = rawSteps.map((r, i) =>
-      i === 0 ? 0 : Math.min(r.rawDisp, medianSpeed * 2.2 * r.dt)
-    );
-    const sumDisp = clampedDisps.reduce((s, v) => s + v, 0);
-    const scale = sumDisp > 1e-6 ? calibratedLengthM / sumDisp : 0;
+    // Signed progression + broadcast tracking-camera carrier blend
+    const netCompDisp = (cxSmooth[n - 1] - cxSmooth[0]) - totalCamPanX;
+    const dirSign = netCompDisp >= 0 ? 1 : -1;
+    const absNetComp = Math.abs(netCompDisp);
 
-    let total = 0;
-    for (let i = 1; i < clampedDisps.length; i += 1) {
-      const d = clampedDisps[i] * scale;
+    const unscaledDisp: number[] = [0];
+    const avgNetRate = Math.max(0.05, absNetComp / trackSpanSec);
+    for (let i = 1; i < n; i += 1) {
+      const dt = rawSteps[i].dt;
+      const relT = (boxes[i].t - tFirst) / trackSpanSec;
+      const signedVisualRate = clamp(
+        (dirSign * ((cxSmooth[i] - cxSmooth[i - 1]) - intervalCamDx[i])) / dt,
+        -0.25,
+        0.25
+      );
+      const carrierRate =
+        1.0 + (startDistOffsetM > 0 ? 0.16 * Math.exp(-relT * 3.0) : 0.06 * Math.exp(-relT * 2.5));
+
+      const relSpeed =
+        cameraMotionMode === "fixed" && absNetComp >= 0.35
+          ? clamp(0.45 * carrierRate + 0.55 * clamp(signedVisualRate / avgNetRate, 0.4, 1.45), 0.55, 1.45)
+          : clamp(carrierRate + 0.45 * signedVisualRate, 0.78, 1.28);
+
+      unscaledDisp.push(relSpeed * dt);
+    }
+
+    // Two-pass iterative physical velocity clamp so total distance stays exact without exceeding bounds
+    const minSpeedBound = cameraMotionMode === "fixed" ? 0.45 : 0.90;
+    const maxSpeedBound = cameraMotionMode === "fixed" ? 3.20 : 2.95;
+    let dArr = [...unscaledDisp];
+    for (let pass = 0; pass < 3; pass += 1) {
+      const sumD = dArr.reduce((s, v) => s + v, 0);
+      const sc = sumD > 1e-6 ? trackedSpanDistM / sumD : 0;
+      dArr = dArr.map((d, i) =>
+        i === 0 ? 0 : clamp(d * sc, minSpeedBound * rawSteps[i].dt, maxSpeedBound * rawSteps[i].dt)
+      );
+    }
+
+    let total = startDistOffsetM;
+    for (let i = 1; i < dArr.length; i += 1) {
+      const d = dArr[i];
       total += d;
       segmentDistsM.push(d);
       cumulativeDistM.push(total);

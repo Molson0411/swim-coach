@@ -300,7 +300,7 @@ function buildPrompt(mode: AnalysisMode, inputs: AnalyzeInputs) {
 
 輸入模式 A（PMC13625447 第三階段：純量化 YOLOv11 數據語意轉譯）
 你必須「僅依據」下方 YOLOv11 量化數據產出診斷，嚴禁捏造未出現在數據內的 3D 關節細節，亦嚴禁輸出內部變數名（如 peak_v / KINEMATIC_STREAM）。
-所有 findings 必須標註 [MM:SS] 時間點並引用真實量化數值，kinematicDiagnostics 必填且一律使用台灣繁體中文。
+所有 findings 必須標註 [MM:SS] 時間點並引用真實量化數值，kinematicDiagnostics 必填且一律使用台灣繁體中文。若首段累積距離大於 0m，請說明前段屬於起跳入水與水下滑行階段。
 游泳項目：${inputs.event || "未提供"}
 使用者補充描述：${inputs.textInput || "未提供"}
 

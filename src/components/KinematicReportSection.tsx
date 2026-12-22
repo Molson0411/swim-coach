@@ -78,6 +78,8 @@ export function KinematicReportSection({
           <span>平均信心 {kinematicProfile.meanConfidencePct ?? 0}%</span>
           <span className="text-white/40">|</span>
           <span className="text-white/80">{calibrationLabel}</span>
+          <span className="text-white/40">|</span>
+          <span className="text-emerald-300">純量化數據驅動 Stage-3 診斷（未傳送原始影片供 AI 猜測）</span>
         </div>
       )}
 

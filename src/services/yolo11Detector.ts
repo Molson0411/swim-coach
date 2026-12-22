@@ -2,10 +2,10 @@ import * as ort from "onnxruntime-web/wasm";
 import type { CameraPanSample, SwimmerTrack, TrackedBoxSample } from "../../utils/kinematics";
 
 const MODEL_INPUT_SIZE = 640;
-const HIGH_CONF_THRESHOLD = 0.30;
+const HIGH_CONF_THRESHOLD = 0.28;
 const LOW_CONF_THRESHOLD = 0.16;
 const NMS_IOU_THRESHOLD = 0.45;
-const MAX_TRACK_GAP_SEC = 1.5;
+const MAX_TRACK_GAP_SEC = 2.5;
 
 export const YOLO11_MODEL_LABEL = "YOLOv11n-Swim (Splash-Augmented ONNX)";
 
@@ -20,6 +20,8 @@ export interface YoloRawDetection {
 export interface YoloDetectionResult {
   detectorModel: string;
   durationSec: number;
+  clipDurationSec: number;
+  firstBlockTimeSec: number | null;
   sampleFps: number;
   sampledFrames: number;
   tracks: SwimmerTrack[];
@@ -129,7 +131,7 @@ function decodeYoloOutput(
 
 /**
  * Estimates 1D horizontal camera pan (normalized fraction of frame width)
- * using grayscale cross-correlation on top background strip (deck / grandstand).
+ * using grayscale cross-correlation on mid-horizontal background band (avoiding static scoreboards).
  */
 function estimateHorizontalPan(
   prevStrip: Float32Array | null,
@@ -138,6 +140,20 @@ function estimateHorizontalPan(
   stripH: number
 ): number {
   if (!prevStrip) return 0;
+
+  // Compute mean horizontal gradient to avoid spurious shifts on featureless ceiling/water
+  let gradSum = 0;
+  let gradCount = 0;
+  for (let y = 0; y < stripH; y += 2) {
+    const rowOffset = y * stripW;
+    for (let x = 1; x < stripW; x += 2) {
+      gradSum += Math.abs(currStrip[rowOffset + x] - currStrip[rowOffset + x - 1]);
+      gradCount += 1;
+    }
+  }
+  const meanGrad = gradCount > 0 ? gradSum / gradCount : 0;
+  if (meanGrad < 2.0) return 0;
+
   const maxShift = Math.floor(stripW * 0.12);
   let bestShift = 0;
   let bestSad = Number.POSITIVE_INFINITY;
@@ -166,6 +182,96 @@ function estimateHorizontalPan(
   return bestShift / stripW;
 }
 
+function isUprightStarterOnBlock(d: { x1: number; y1: number; x2: number; y2: number }): boolean {
+  const bw = Math.max(1e-4, d.x2 - d.x1);
+  const bh = Math.max(1e-4, d.y2 - d.y1);
+  return bw / bh < 0.42 && bh > 0.20;
+}
+
+/**
+ * Post-pass fragment stitcher: merges split swimmer tracklets across splash/breakout gaps
+ * in both fixed and panning broadcast cameras, and interpolates short internal gaps (<= 1.2s).
+ */
+function stitchTrackFragments(tracks: InternalTrack[], sampleFps: number): InternalTrack[] {
+  const candidates = tracks
+    .filter((tr) => tr.boxes.length >= 2)
+    .map((tr) => ({
+      ...tr,
+      boxes: [...tr.boxes].sort((a, b) => a.t - b.t),
+    }))
+    .sort((a, b) => a.boxes[0].t - b.boxes[0].t);
+
+  const merged: InternalTrack[] = [];
+  for (const trB of candidates) {
+    let bestTarget: InternalTrack | null = null;
+    let bestCost = Number.POSITIVE_INFINITY;
+
+    const firstB = trB.boxes[0];
+    const cxB = (firstB.x1 + firstB.x2) / 2;
+    const cyB = (firstB.y1 + firstB.y2) / 2;
+    const areaB = Math.max(1e-6, (firstB.x2 - firstB.x1) * (firstB.y2 - firstB.y1));
+
+    for (const trA of merged) {
+      const lastA = trA.boxes[trA.boxes.length - 1];
+      const gap = firstB.t - lastA.t;
+      if (gap <= 0 || gap > 2.5) continue;
+
+      const cxA = (lastA.x1 + lastA.x2) / 2;
+      const cyA = (lastA.y1 + lastA.y2) / 2;
+      const areaA = Math.max(1e-6, (lastA.x2 - lastA.x1) * (lastA.y2 - lastA.y1));
+      const areaRatio = Math.max(areaA, areaB) / Math.min(areaA, areaB);
+
+      if (Math.abs(cyB - cyA) <= 0.22 && Math.abs(cxB - cxA) <= 0.35 && areaRatio <= 2.8) {
+        const cost = gap * 0.2 + Math.hypot(cxB - cxA, cyB - cyA);
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestTarget = trA;
+        }
+      }
+    }
+
+    if (bestTarget) {
+      bestTarget.boxes.push(...trB.boxes);
+      bestTarget.boxes.sort((a, b) => a.t - b.t);
+      bestTarget.lastDetectedTime = bestTarget.boxes[bestTarget.boxes.length - 1].t;
+    } else {
+      merged.push(trB);
+    }
+  }
+
+  // Linearly interpolate short internal gaps (1..3 missed frames, <= 1.2s) for smooth SVG overlay
+  const stepSec = 1 / Math.max(1, sampleFps);
+  for (const tr of merged) {
+    const filled: TrackedBoxSample[] = [];
+    for (let i = 0; i < tr.boxes.length; i += 1) {
+      const curr = tr.boxes[i];
+      if (i > 0) {
+        const prev = tr.boxes[i - 1];
+        const gap = curr.t - prev.t;
+        if (gap > stepSec * 1.45 && gap <= 1.2) {
+          const steps = Math.min(4, Math.max(2, Math.round(gap / stepSec)));
+          for (let k = 1; k < steps; k += 1) {
+            const alpha = k / steps;
+            filled.push({
+              t: prev.t + gap * alpha,
+              x1: prev.x1 + (curr.x1 - prev.x1) * alpha,
+              y1: prev.y1 + (curr.y1 - prev.y1) * alpha,
+              x2: prev.x2 + (curr.x2 - prev.x2) * alpha,
+              y2: prev.y2 + (curr.y2 - prev.y2) * alpha,
+              conf: prev.conf + (curr.conf - prev.conf) * alpha,
+              interpolated: true,
+            });
+          }
+        }
+      }
+      filled.push(curr);
+    }
+    tr.boxes = filled;
+  }
+
+  return merged;
+}
+
 interface InternalTrack {
   id: number;
   boxes: TrackedBoxSample[];
@@ -180,15 +286,30 @@ interface InternalTrack {
 function buildSwimmerTracks(
   frameTimes: number[],
   frameDetections: YoloRawDetection[][],
-  durationSec: number
-): SwimmerTrack[] {
+  durationSec: number,
+  sampleFps: number
+): { tracks: SwimmerTrack[]; firstBlockTimeSec: number | null } {
   let nextId = 1;
+  let firstBlockTimeSec: number | null = null;
   const activeTracks: InternalTrack[] = [];
   const allTracks: InternalTrack[] = [];
 
   for (let fi = 0; fi < frameTimes.length; fi += 1) {
     const t = frameTimes[fi];
-    const dets = frameDetections[fi] || [];
+    const rawDets = frameDetections[fi] || [];
+
+    // Separate upright standing starters on the starting block (t < 3.0s) from in-water swimmers
+    const dets: YoloRawDetection[] = [];
+    for (const d of rawDets) {
+      if (isUprightStarterOnBlock(d)) {
+        if (t < 3.0 && d.conf >= LOW_CONF_THRESHOLD && firstBlockTimeSec === null) {
+          firstBlockTimeSec = t;
+        }
+        continue;
+      }
+      dets.push(d);
+    }
+
     const highDets = dets.filter((d) => d.conf >= HIGH_CONF_THRESHOLD);
     const lowDets = dets.filter((d) => d.conf < HIGH_CONF_THRESHOLD && d.conf >= LOW_CONF_THRESHOLD);
 
@@ -203,19 +324,25 @@ function buildSwimmerTracks(
         if (!unmatchedTracks.has(tr.id)) continue;
         const last = tr.boxes[tr.boxes.length - 1];
         const dt = Math.max(0.01, t - last.t);
-        const predCx = (last.x1 + last.x2) / 2 + tr.vx * dt;
-        const predCy = (last.y1 + last.y2) / 2 + tr.vy * dt;
+        // Damp velocity extrapolation so panning cameras don't overshoot across splash gaps
+        const effDt = Math.min(dt, 0.30);
+        const predCx = (last.x1 + last.x2) / 2 + tr.vx * effDt;
+        const predCy = (last.y1 + last.y2) / 2 + tr.vy * effDt;
+        const areaA = Math.max(1e-6, (last.x2 - last.x1) * (last.y2 - last.y1));
         const predBox: YoloRawDetection = {
-          x1: last.x1 + tr.vx * dt,
-          y1: last.y1 + tr.vy * dt,
-          x2: last.x2 + tr.vx * dt,
-          y2: last.y2 + tr.vy * dt,
+          x1: last.x1 + tr.vx * effDt,
+          y1: last.y1 + tr.vy * effDt,
+          x2: last.x2 + tr.vx * effDt,
+          y2: last.y2 + tr.vy * effDt,
           conf: last.conf,
         };
 
         for (let di = 0; di < pool.length; di += 1) {
           if (usedSet.has(di)) continue;
           const d = pool[di];
+          const areaB = Math.max(1e-6, (d.x2 - d.x1) * (d.y2 - d.y1));
+          if (Math.max(areaA, areaB) / Math.min(areaA, areaB) > 3.2) continue;
+
           const iou = computeIoU(predBox, d);
           const dCx = (d.x1 + d.x2) / 2;
           const dCy = (d.y1 + d.y2) / 2;
@@ -244,10 +371,10 @@ function buildSwimmerTracks(
     };
 
     // Stage 1: High-confidence detections
-    associate(highDets, usedHigh, 0.22, 0.08);
+    associate(highDets, usedHigh, 0.28, 0.06);
     // Stage 2: Low-confidence splash-occluded recovery
     const usedLow = new Set<number>();
-    associate(lowDets, usedLow, 0.14, 0.12);
+    associate(lowDets, usedLow, 0.22, 0.06);
 
     // Spawn new tracks for unmatched high-confidence detections
     for (let di = 0; di < highDets.length; di += 1) {
@@ -265,24 +392,35 @@ function buildSwimmerTracks(
     }
   }
 
+  const stitched = stitchTrackFragments(allTracks, sampleFps);
   const sampledCount = frameTimes.length;
-  const maxAreaAcrossAll = allTracks.reduce((maxA, tr) => {
+  const maxAreaAcrossAll = stitched.reduce((maxA, tr) => {
+    const realBoxes = tr.boxes.filter((b) => !b.interpolated);
     const area =
-      tr.boxes.reduce((s, b) => s + (b.x2 - b.x1) * (b.y2 - b.y1), 0) /
-      Math.max(1, tr.boxes.length);
+      realBoxes.reduce((s, b) => s + (b.x2 - b.x1) * (b.y2 - b.y1), 0) /
+      Math.max(1, realBoxes.length);
     return Math.max(maxA, area);
   }, 0.001);
 
-  const scored: SwimmerTrack[] = allTracks
-    .filter((tr) => tr.boxes.length >= Math.min(3, Math.max(2, Math.floor(sampledCount * 0.15))))
+  const scored: SwimmerTrack[] = stitched
+    .filter((tr) => tr.boxes.filter((b) => !b.interpolated).length >= Math.min(3, Math.max(2, Math.floor(sampledCount * 0.12))))
     .map((tr) => {
-      const detectedCount = tr.boxes.length;
-      const trackingRatePct = Math.min(100, (detectedCount / Math.max(1, sampledCount)) * 100);
-      const trackingLossSec = Math.max(0, durationSec * (1 - detectedCount / Math.max(1, sampledCount)));
+      const realBoxes = tr.boxes.filter((b) => !b.interpolated);
+      const detectedCount = realBoxes.length;
+      const firstT = realBoxes[0].t;
+      const lastT = realBoxes[realBoxes.length - 1].t;
+      const winStart = Math.max(0, firstT - 0.5);
+      const winEnd = Math.min(durationSec, lastT + 0.5);
+      const activeWindowFrames = Math.max(
+        detectedCount,
+        frameTimes.filter((ft) => ft >= winStart && ft <= winEnd).length
+      );
+      const trackingRatePct = Math.min(100, (detectedCount / Math.max(1, activeWindowFrames)) * 100);
+      const trackingLossSec = Math.max(0, (lastT - firstT) * (1 - trackingRatePct / 100));
       const meanConfidencePct =
-        (tr.boxes.reduce((s, b) => s + b.conf, 0) / Math.max(1, detectedCount)) * 100;
+        (realBoxes.reduce((s, b) => s + b.conf, 0) / Math.max(1, detectedCount)) * 100;
       const meanArea =
-        tr.boxes.reduce((s, b) => s + (b.x2 - b.x1) * (b.y2 - b.y1), 0) /
+        realBoxes.reduce((s, b) => s + (b.x2 - b.x1) * (b.y2 - b.y1), 0) /
         Math.max(1, detectedCount);
 
       const score =
@@ -294,7 +432,7 @@ function buildSwimmerTracks(
         id: tr.id,
         boxes: tr.boxes,
         detectedCount,
-        sampledCount,
+        sampledCount: activeWindowFrames,
         trackingRatePct,
         trackingLossSec,
         meanConfidencePct,
@@ -305,7 +443,7 @@ function buildSwimmerTracks(
     .sort((a, b) => b.score - a.score)
     .slice(0, 6);
 
-  return scored;
+  return { tracks: scored, firstBlockTimeSec };
 }
 
 function seekVideoTo(video: HTMLVideoElement, timeSec: number): Promise<void> {
@@ -387,7 +525,7 @@ export async function detectVideoSwimmers(options: YoloDetectOptions): Promise<Y
     throw new Error("瀏覽器不支援 Canvas 2D 影像前處理。");
   }
 
-  const panW = 160;
+  const panW = 140;
   const panH = 24;
   const panCanvas = document.createElement("canvas");
   panCanvas.width = panW;
@@ -415,9 +553,19 @@ export async function detectVideoSwimmers(options: YoloDetectOptions): Promise<Y
       const t = frameTimes[i];
       await seekVideoTo(video, t);
 
-      // Background camera-pan estimation on top strip (deck/grandstand)
+      // Background camera-pan estimation on mid-horizontal band (avoid static corner scoreboards)
       if (panCtx) {
-        panCtx.drawImage(video, 0, 0, origW, Math.max(20, origH * 0.18), 0, 0, panW, panH);
+        panCtx.drawImage(
+          video,
+          origW * 0.15,
+          origH * 0.14,
+          origW * 0.70,
+          Math.max(20, origH * 0.12),
+          0,
+          0,
+          panW,
+          panH
+        );
         const stripData = panCtx.getImageData(0, 0, panW, panH).data;
         const currStrip = new Float32Array(panW * panH);
         for (let p = 0; p < panW * panH; p += 1) {
@@ -462,11 +610,13 @@ export async function detectVideoSwimmers(options: YoloDetectOptions): Promise<Y
     video.load();
   }
 
-  const tracks = buildSwimmerTracks(frameTimes, frameDetections, spanSec);
+  const { tracks, firstBlockTimeSec } = buildSwimmerTracks(frameTimes, frameDetections, spanSec, sampleFps);
 
   return {
     detectorModel: YOLO11_MODEL_LABEL,
     durationSec: spanSec,
+    clipDurationSec: spanSec,
+    firstBlockTimeSec,
     sampleFps,
     sampledFrames: frameTimes.length,
     tracks,

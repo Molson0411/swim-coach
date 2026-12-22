@@ -2587,79 +2587,44 @@ function AppContent() {
 
                       <div className="space-y-2">
                         <label className="text-xs sm:text-[10px] uppercase tracking-widest font-bold opacity-50">上傳影片 (必填)</label>
-                        <div 
-                          onClick={() => {
-                            if (isAuthenticated && !videoPreview) {
-                              fileInputRef.current?.click();
-                            }
-                          }}
-                          className={cn(
-                            "border-2 border-dashed border-ink/10 aspect-video flex flex-col items-center justify-center transition-all overflow-hidden relative group rounded-[2rem]",
-                            isAuthenticated
-                              ? videoPreview
-                                ? "bg-black"
-                                : "cursor-pointer hover:bg-white hover:border-accent/50"
-                              : "opacity-50 cursor-not-allowed"
-                          )}
-                        >
-                          {videoPreview ? (
-                            <>
-                              <video src={videoPreview} className="w-full h-full object-contain" controls />
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  fileInputRef.current?.click();
-                                }}
-                                className="absolute top-4 right-4 rounded-full bg-white/90 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-ink shadow-md hover:bg-accent hover:text-white transition-colors"
-                              >
-                                更換影片
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <Upload className="w-8 h-8 text-accent opacity-50" />
-                              <p className="text-xs font-bold uppercase tracking-widest opacity-50 mt-2 px-4 text-center">選擇游泳影片</p>
-                              <p className="mt-1 px-4 text-center text-[10px] font-medium text-ink/40">MP4 / MOV / WebM（建議 200MB 以內）</p>
-                            </>
-                          )}
-                          {isUploading && (
-                            <div className="absolute inset-x-6 bottom-6 rounded-2xl bg-white/90 p-3 shadow-lg backdrop-blur-md">
-                              <div className="mb-2 flex items-center justify-between text-[10px] font-bold uppercase tracking-widest text-[#2D3047]">
-                                <span>Uploading</span>
-                                <span>{uploadProgress}%</span>
-                              </div>
-                              <div className="h-2 overflow-hidden rounded-full bg-slate-200">
-                                <div
-                                  className="h-full rounded-full bg-[#93B7BE] transition-all duration-200"
-                                  style={{ width: `${uploadProgress}%` }}
-                                />
-                              </div>
-                            </div>
-                          )}
-                          {!isUploading && videoUrl && (
-                            <div className="pointer-events-none absolute top-4 left-4 rounded-full bg-[#2D3047]/90 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-white shadow-lg">
-                              Upload Complete
-                            </div>
-                          )}
-                          <input 
-                            type="file" 
-                            ref={fileInputRef}
-                            onChange={handleFileChange}
-                            accept="video/mp4,video/quicktime,video/webm,video/*"
-                            disabled={!isAuthenticated}
-                            className="hidden"
+                        {videoPreview && isAuthenticated ? (
+                          <KinematicProfilerPanel
+                            videoUrl={videoPreview}
+                            onProfileChange={setKinematicProfileA}
+                            onDetectingChange={setIsDetectingYolo}
+                            onReplaceVideo={() => fileInputRef.current?.click()}
+                            isUploading={isUploading}
+                            uploadProgress={uploadProgress}
+                            uploadComplete={Boolean(!isUploading && videoUrl)}
                           />
-                        </div>
-                      </div>
-
-                      {videoPreview && isAuthenticated && (
-                        <KinematicProfilerPanel
-                          videoUrl={videoPreview}
-                          onProfileChange={setKinematicProfileA}
-                          onDetectingChange={setIsDetectingYolo}
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (isAuthenticated && !videoPreview) {
+                                fileInputRef.current?.click();
+                              }
+                            }}
+                            className={cn(
+                              "border-2 border-dashed border-ink/10 aspect-video flex flex-col items-center justify-center transition-all overflow-hidden relative group rounded-[2rem]",
+                              isAuthenticated
+                                ? "cursor-pointer hover:bg-white hover:border-accent/50"
+                                : "opacity-50 cursor-not-allowed"
+                            )}
+                          >
+                            <Upload className="w-8 h-8 text-accent opacity-50" />
+                            <p className="text-xs font-bold uppercase tracking-widest opacity-50 mt-2 px-4 text-center">選擇游泳影片</p>
+                            <p className="mt-1 px-4 text-center text-[10px] font-medium text-ink/40">MP4 / MOV / WebM（建議 200MB 以內）</p>
+                          </div>
+                        )}
+                        <input
+                          type="file"
+                          ref={fileInputRef}
+                          onChange={handleFileChange}
+                          accept="video/mp4,video/quicktime,video/webm,video/*"
+                          disabled={!isAuthenticated}
+                          className="hidden"
                         />
-                      )}
+                      </div>
 
                       <div className="rounded-[2rem] border border-ink bg-ink p-5 sm:p-6 text-white shadow-xl shadow-ink/10 space-y-4">
                         <div>
@@ -2989,7 +2954,9 @@ function AppContent() {
                               preload="metadata"
                               className="aspect-video w-full bg-black object-contain"
                               onLoadedMetadata={() => handlePlaybackRateChange(playbackRate)}
+                              onLoadedData={(e) => setReportVideoTimeSec(e.currentTarget.currentTime)}
                               onTimeUpdate={(e) => setReportVideoTimeSec(e.currentTarget.currentTime)}
+                              onSeeked={(e) => setReportVideoTimeSec(e.currentTarget.currentTime)}
                             />
                             {showYoloOverlay && report.kinematicProfile?.trackedBoxes && report.kinematicProfile.trackedBoxes.length > 0 && (() => {
                               const boxes = report.kinematicProfile.trackedBoxes;

@@ -28,6 +28,10 @@ interface KinematicProfilerPanelProps {
   videoUrl: string;
   onProfileChange: (profile: KinematicSummary | null) => void;
   onDetectingChange?: (isDetecting: boolean) => void;
+  onReplaceVideo?: () => void;
+  isUploading?: boolean;
+  uploadProgress?: number;
+  uploadComplete?: boolean;
 }
 
 function findBoxAtTime(boxes: TrackedBoxSample[], t: number, maxDeltaSec = 0.6): TrackedBoxSample | null {
@@ -48,6 +52,10 @@ export function KinematicProfilerPanel({
   videoUrl,
   onProfileChange,
   onDetectingChange,
+  onReplaceVideo,
+  isUploading = false,
+  uploadProgress = 0,
+  uploadComplete = false,
 }: KinematicProfilerPanelProps) {
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
@@ -56,6 +64,8 @@ export function KinematicProfilerPanel({
   const [detectorModel, setDetectorModel] = useState('YOLOv11n-Swim (Splash-Augmented ONNX)');
   const [tracks, setTracks] = useState<SwimmerTrack[]>([]);
   const [cameraPan, setCameraPan] = useState<CameraPanSample[]>([]);
+  const [clipDurationSec, setClipDurationSec] = useState<number | undefined>(undefined);
+  const [firstBlockTimeSec, setFirstBlockTimeSec] = useState<number | null>(null);
   const [selectedTrackId, setSelectedTrackId] = useState<number | null>(null);
 
   const [calibrationMode, setCalibrationMode] = useState<CalibrationMode>('auto_camera_compensated');
@@ -104,6 +114,8 @@ export function KinematicProfilerPanel({
       setDetectorModel(result.detectorModel);
       setTracks(result.tracks);
       setCameraPan(result.cameraPan);
+      setClipDurationSec(result.clipDurationSec);
+      setFirstBlockTimeSec(result.firstBlockTimeSec);
       if (result.tracks.length > 0) {
         setSelectedTrackId(result.tracks[0].id);
         setCurrentTimeSec(result.tracks[0].boxes[0]?.t || 0);
@@ -147,8 +159,10 @@ export function KinematicProfilerPanel({
       calibratedWidthM: Number.isFinite(widthNum) && widthNum > 0 ? widthNum : 2.5,
       emaGamma,
       detectorModel,
+      clipDurationSec,
+      firstBlockTimeSec,
     });
-  }, [selectedTrack, cameraPan, calibrationMode, poolCorners, calibratedLengthM, calibratedWidthM, emaGamma, detectorModel]);
+  }, [selectedTrack, cameraPan, calibrationMode, poolCorners, calibratedLengthM, calibratedWidthM, emaGamma, detectorModel, clipDurationSec, firstBlockTimeSec]);
 
   useEffect(() => {
     onProfileChange(profile);
@@ -212,15 +226,26 @@ export function KinematicProfilerPanel({
             </h3>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void runDetection()}
-          disabled={isDetecting}
-          className="inline-flex items-center gap-1.5 rounded-full border border-ink/15 px-3.5 py-1.5 text-[11px] font-bold text-ink hover:border-accent hover:text-accent transition-colors disabled:opacity-40"
-        >
-          <RefreshCw className={cn('w-3.5 h-3.5', isDetecting && 'animate-spin')} />
-          {isDetecting ? '偵測中...' : '重新偵測'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onReplaceVideo && (
+            <button
+              type="button"
+              onClick={onReplaceVideo}
+              className="inline-flex items-center gap-1.5 rounded-full border border-ink/15 bg-paper px-3.5 py-1.5 text-[11px] font-bold text-ink hover:border-accent hover:text-accent transition-colors"
+            >
+              更換影片
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void runDetection()}
+            disabled={isDetecting}
+            className="inline-flex items-center gap-1.5 rounded-full border border-ink/15 px-3.5 py-1.5 text-[11px] font-bold text-ink hover:border-accent hover:text-accent transition-colors disabled:opacity-40"
+          >
+            <RefreshCw className={cn('w-3.5 h-3.5', isDetecting && 'animate-spin')} />
+            {isDetecting ? '偵測中...' : '重新偵測'}
+          </button>
+        </div>
       </div>
 
       {isDetecting && (
@@ -372,8 +397,29 @@ export function KinematicProfilerPanel({
           controls
           preload="metadata"
           onTimeUpdate={(e) => setCurrentTimeSec(e.currentTarget.currentTime)}
+          onSeeked={(e) => setCurrentTimeSec(e.currentTarget.currentTime)}
+          onLoadedData={(e) => setCurrentTimeSec(e.currentTarget.currentTime)}
           className="w-full h-full object-contain"
         />
+        {isUploading && (
+          <div className="pointer-events-none absolute top-4 left-4 right-4 max-w-xs rounded-2xl bg-white/90 p-3 shadow-lg backdrop-blur-md">
+            <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-widest text-[#2D3047]">
+              <span>Uploading</span>
+              <span>{uploadProgress}%</span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full rounded-full bg-[#93B7BE] transition-all duration-200"
+                style={{ width: `${uploadProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
+        {!isUploading && uploadComplete && (
+          <div className="pointer-events-none absolute top-4 left-4 rounded-full bg-[#2D3047]/90 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-white shadow-lg">
+            Upload Complete
+          </div>
+        )}
         <svg
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
