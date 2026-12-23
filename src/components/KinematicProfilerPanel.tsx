@@ -276,7 +276,7 @@ export function KinematicProfilerPanel({
         <label className="space-y-1 col-span-2 sm:col-span-2">
           <span className="text-[10px] font-bold tracking-widest text-ink/50">分析涵蓋泳程距離 (m)</span>
           <div className="flex gap-1.5">
-            {['15', '25', '50'].map((val) => (
+            {['15', '25', '50', '100'].map((val) => (
               <button
                 key={val}
                 type="button"

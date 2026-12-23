@@ -192,7 +192,11 @@ function isUprightStarterOnBlock(d: { x1: number; y1: number; x2: number; y2: nu
  * Post-pass fragment stitcher: merges split swimmer tracklets across splash/breakout gaps
  * in both fixed and panning broadcast cameras, and interpolates short internal gaps (<= 1.2s).
  */
-function stitchTrackFragments(tracks: InternalTrack[], sampleFps: number): InternalTrack[] {
+function stitchTrackFragments(
+  tracks: InternalTrack[],
+  effectiveFps: number,
+  maxGapSec: number
+): InternalTrack[] {
   const candidates = tracks
     .filter((tr) => tr.boxes.length >= 2)
     .map((tr) => ({
@@ -214,7 +218,7 @@ function stitchTrackFragments(tracks: InternalTrack[], sampleFps: number): Inter
     for (const trA of merged) {
       const lastA = trA.boxes[trA.boxes.length - 1];
       const gap = firstB.t - lastA.t;
-      if (gap <= 0 || gap > 2.5) continue;
+      if (gap <= 0 || gap > maxGapSec) continue;
 
       const cxA = (lastA.x1 + lastA.x2) / 2;
       const cyA = (lastA.y1 + lastA.y2) / 2;
@@ -239,8 +243,9 @@ function stitchTrackFragments(tracks: InternalTrack[], sampleFps: number): Inter
     }
   }
 
-  // Linearly interpolate short internal gaps (1..3 missed frames, <= 1.2s) for smooth SVG overlay
-  const stepSec = 1 / Math.max(1, sampleFps);
+  // Linearly interpolate short internal gaps (1..3 missed frames) using actual effective stepSec
+  const stepSec = 1 / Math.max(0.25, effectiveFps);
+  const maxInterpGapSec = Math.max(1.2, stepSec * 3.5);
   for (const tr of merged) {
     const filled: TrackedBoxSample[] = [];
     for (let i = 0; i < tr.boxes.length; i += 1) {
@@ -248,7 +253,7 @@ function stitchTrackFragments(tracks: InternalTrack[], sampleFps: number): Inter
       if (i > 0) {
         const prev = tr.boxes[i - 1];
         const gap = curr.t - prev.t;
-        if (gap > stepSec * 1.45 && gap <= 1.2) {
+        if (gap > stepSec * 1.45 && gap <= maxInterpGapSec) {
           const steps = Math.min(4, Math.max(2, Math.round(gap / stepSec)));
           for (let k = 1; k < steps; k += 1) {
             const alpha = k / steps;
@@ -287,12 +292,14 @@ function buildSwimmerTracks(
   frameTimes: number[],
   frameDetections: YoloRawDetection[][],
   durationSec: number,
-  sampleFps: number
+  effectiveFps: number
 ): { tracks: SwimmerTrack[]; firstBlockTimeSec: number | null } {
   let nextId = 1;
   let firstBlockTimeSec: number | null = null;
   const activeTracks: InternalTrack[] = [];
   const allTracks: InternalTrack[] = [];
+  const stepSec = 1 / Math.max(0.25, effectiveFps);
+  const maxTrackGapSec = Math.max(MAX_TRACK_GAP_SEC, stepSec * 3.2);
 
   for (let fi = 0; fi < frameTimes.length; fi += 1) {
     const t = frameTimes[fi];
@@ -314,7 +321,7 @@ function buildSwimmerTracks(
     const lowDets = dets.filter((d) => d.conf < HIGH_CONF_THRESHOLD && d.conf >= LOW_CONF_THRESHOLD);
 
     const unmatchedTracks = new Set(
-      activeTracks.filter((tr) => t - tr.lastDetectedTime <= MAX_TRACK_GAP_SEC).map((tr) => tr.id)
+      activeTracks.filter((tr) => t - tr.lastDetectedTime <= maxTrackGapSec).map((tr) => tr.id)
     );
     const usedHigh = new Set<number>();
 
@@ -392,7 +399,7 @@ function buildSwimmerTracks(
     }
   }
 
-  const stitched = stitchTrackFragments(allTracks, sampleFps);
+  const stitched = stitchTrackFragments(allTracks, effectiveFps, maxTrackGapSec);
   const sampledCount = frameTimes.length;
   const maxAreaAcrossAll = stitched.reduce((maxA, tr) => {
     const realBoxes = tr.boxes.filter((b) => !b.interpolated);
@@ -620,14 +627,15 @@ export async function detectVideoSwimmers(options: YoloDetectOptions): Promise<Y
     video.load();
   }
 
-  const { tracks, firstBlockTimeSec } = buildSwimmerTracks(frameTimes, frameDetections, spanSec, sampleFps);
+  const effectiveFps = (frameTimes.length - 1) / Math.max(0.1, spanSec);
+  const { tracks, firstBlockTimeSec } = buildSwimmerTracks(frameTimes, frameDetections, spanSec, effectiveFps);
 
   return {
     detectorModel: YOLO11_MODEL_LABEL,
     durationSec: spanSec,
     clipDurationSec: spanSec,
     firstBlockTimeSec,
-    sampleFps,
+    sampleFps: effectiveFps,
     sampledFrames: frameTimes.length,
     tracks,
     cameraPan,

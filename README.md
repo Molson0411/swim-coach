@@ -1073,3 +1073,4 @@ npm.cmd run lint
 - **單一整合播放器與暫停跳轉同步**（`src/components/KinematicProfilerPanel.tsx`、`src/components/KinematicReportSection.tsx`、`src/App.tsx`）：移除模式 A 輸入頁重複的純預覽 `<video>`，整合上傳進度徽章與「更換影片」按鈕至 YOLOv11 追蹤框播放器；輸入與報告 `<video>` 皆補上 `onSeeked` / `onLoadedData` 即時同步 SVG 追蹤框；報告橫幅明確標示「純量化數據驅動 Stage-3 診斷（未傳送原始影片供 AI 猜測）」。
 - **驗證結果**：`npm.cmd run lint`、API `tsc --noEmit`、`npx.cmd tsx test-kinematics.ts`（**7/7 通過**，Japan Open 跟拍模擬 `startDist=5.96m, mean=1.93m/s, peak=2.18m/s`）與 `npm.cmd run build` 皆通過。
 - **主目標覆蓋率排序優化**（`src/services/yolo11Detector.ts`）：提升最小偵測幀數門檻並加入全片覆蓋率（`globalCoverage`）與時間跨度（`spanCoverage`）權重，確保主目標自動鎖定完整趟次泳者而非末段短暫片段。
+- **長影片（60s+）有效取樣率校正與 `100m` 預設距**（`src/services/yolo11Detector.ts`、`src/components/KinematicProfilerPanel.tsx`）：改用實際有效取樣率 `effectiveFps = (frameTimes.length - 1) / spanSec` 計算插值門檻與動態最大斷軌容許間隔，避免長距離 100m 影片於相鄰取樣幀間誤觸發線性插值；並於介面補上 `100m` 距離快捷鈕。
