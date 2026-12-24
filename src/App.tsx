@@ -32,6 +32,15 @@ import {
   Lock
 } from 'lucide-react';
 import { AnalyzeApiError, analyzeSwim, updateAnalysisReportStatus, uploadVideoForAnalysis, type StorageUploadedFile } from './services/gemini';
+import {
+  compressVideoForUpload,
+  formatFileSizeMB,
+  isAbortError,
+  isSupportedVideoFile,
+  MAX_DIRECT_UPLOAD_BYTES,
+  MAX_SELECTABLE_VIDEO_BYTES,
+  shouldCompressVideo,
+} from './services/videoCompressor';
 import { startEcpayCheckout } from './services/payment';
 import { AnalysisReport, AnalysisMode, AthleteProfile, KinematicSummary } from './types';
 import { cn } from './lib/utils';
@@ -89,8 +98,6 @@ type AdminReviewRecord = {
 // - adminFeedback: string | null
 // - videoUrl: string | null
 // Backend writes createdAt, strokeType, aiReport, status, reviewStatus, adminFeedback, and videoUrl.
-
-const MAX_VIDEO_UPLOAD_BYTES = 200 * 1024 * 1024;
 
 type FooterInfoTopic = 'methodology' | 'database' | 'privacy';
 
@@ -1376,6 +1383,11 @@ function AppContent() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [isCompressing, setIsCompressing] = useState(false);
+  const [compressionProgress, setCompressionProgress] = useState(0);
+  const [compressionStage, setCompressionStage] = useState('');
+  const [compressionFileName, setCompressionFileName] = useState('');
+  const [compressionSummary, setCompressionSummary] = useState<string | null>(null);
   const [uploadedModeAVideo, setUploadedModeAVideo] = useState<StorageUploadedFile | null>(null);
   const [textInput, setTextInput] = useState('');
   const [eventA, setEventA] = useState('');
@@ -1401,6 +1413,7 @@ function AppContent() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const compressAbortRef = useRef<AbortController | null>(null);
   const monthOptions = useMemo(() => {
     const options = new Set([toMonthKey(new Date()), selectedMonth, ...availableMonths]);
     return Array.from(options).sort((a, b) => b.localeCompare(a));
@@ -1752,7 +1765,7 @@ function AppContent() {
     setHistory([]);
   }, [user, selectedMonth]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     console.log('[前端追蹤] 檔案選擇事件已觸發');
     if (!isAuthenticated) {
       console.warn('[前端阻斷] 未登入，禁止選擇影片檔案');
@@ -1762,30 +1775,93 @@ function AppContent() {
     }
 
     const file = e.target.files?.[0];
+    e.target.value = '';
     console.log('[前端追蹤] 目前選擇的檔案狀態:', file || null);
-    if (file) {
-      if (!file.type.startsWith('video/')) {
-        console.warn('[前端阻斷] 選擇的檔案不是影片，提早結束執行');
-        toast.error('請上傳影片檔。');
-        e.target.value = '';
-        return;
-      }
-      if (file.size > MAX_VIDEO_UPLOAD_BYTES) {
-        toast.error('影片檔案超過 200MB 上限，請先剪輯 10～30 秒關鍵游泳片段後再上傳。');
-        e.target.value = '';
-        return;
-      }
-      if (videoPreview) {
-        URL.revokeObjectURL(videoPreview);
-      }
+    if (!file) return;
+
+    if (!isSupportedVideoFile(file)) {
+      console.warn('[前端阻斷] 選擇的檔案不是影片，提早結束執行');
+      toast.error('請上傳影片檔（支援 MP4 / MOV / WebM）。');
+      return;
+    }
+    if (file.size > MAX_SELECTABLE_VIDEO_BYTES) {
+      toast.error('影片檔案超過 1.5GB 上限，請先剪輯目標游泳片段後再上傳。');
+      return;
+    }
+
+    compressAbortRef.current?.abort();
+    const controller = new AbortController();
+    compressAbortRef.current = controller;
+
+    if (videoPreview) {
+      URL.revokeObjectURL(videoPreview);
+    }
+    setVideoUrl(null);
+    setUploadedModeAVideo(null);
+    setKinematicProfileA(null);
+    setCompressionSummary(null);
+    setUploadProgress(0);
+
+    if (!shouldCompressVideo(file)) {
+      setIsCompressing(false);
+      setCompressionProgress(0);
+      setCompressionStage('');
+      setCompressionFileName('');
       setVideoFile(file);
       setVideoPreview(URL.createObjectURL(file));
-      setVideoUrl(null);
-      setUploadedModeAVideo(null);
-      setKinematicProfileA(null);
-      setUploadProgress(0);
-      e.target.value = '';
       void uploadSelectedModeAVideo(file);
+      return;
+    }
+
+    setVideoFile(null);
+    setVideoPreview(null);
+    setIsCompressing(true);
+    setCompressionProgress(2);
+    setCompressionFileName(`${file.name}（${formatFileSizeMB(file.size)}）`);
+    setCompressionStage('準備啟動瀏覽器 WebCodecs 720p 壓縮...');
+
+    try {
+      const result = await compressVideoForUpload({
+        file,
+        signal: controller.signal,
+        onProgress: (pct, stage) => {
+          if (controller.signal.aborted) return;
+          setCompressionProgress(pct);
+          setCompressionStage(stage);
+        },
+      });
+
+      if (controller.signal.aborted) return;
+
+      const summaryText = result.wasCompressed
+        ? `720p MP4 · ${formatFileSizeMB(result.originalBytes)} → ${formatFileSizeMB(result.compressedBytes)}（省 ${result.savedPct}%）`
+        : null;
+
+      setIsCompressing(false);
+      setCompressionProgress(100);
+      setCompressionSummary(summaryText);
+      if (result.wasCompressed) {
+        toast.success(`已完成 720p 輕量化轉檔：${formatFileSizeMB(result.originalBytes)} → ${formatFileSizeMB(result.compressedBytes)}`);
+      }
+      setVideoFile(result.file);
+      setVideoPreview(URL.createObjectURL(result.file));
+      void uploadSelectedModeAVideo(result.file);
+    } catch (error) {
+      if (controller.signal.aborted || isAbortError(error)) {
+        setIsCompressing(false);
+        return;
+      }
+
+      console.warn('[VideoCompressor] Fallback to original file:', error);
+      setIsCompressing(false);
+      if (file.size <= MAX_DIRECT_UPLOAD_BYTES) {
+        toast.warning(`此瀏覽器或影片格式無法自動壓縮，將改以原始檔案（${formatFileSizeMB(file.size)}）進行分析與上傳。`);
+        setVideoFile(file);
+        setVideoPreview(URL.createObjectURL(file));
+        void uploadSelectedModeAVideo(file);
+      } else {
+        toast.error('此影片超過 1GB 且瀏覽器無法自動壓縮此編碼，請先轉檔為 720p MP4 後再上傳。');
+      }
     }
   };
 
@@ -1864,6 +1940,11 @@ function AppContent() {
         toast.error('請填寫所有比賽項目的必填欄位 (項目、秒數與泳池長度)');
         return;
       }
+    }
+
+    if (mode === 'A' && isCompressing) {
+      toast.info('影片正在壓縮轉檔為 720p MP4，請稍候。');
+      return;
     }
 
     if (mode === 'A' && isUploading) {
@@ -2587,7 +2668,45 @@ function AppContent() {
 
                       <div className="space-y-2">
                         <label className="text-xs sm:text-[10px] uppercase tracking-widest font-bold opacity-50">上傳影片 (必填)</label>
-                        {videoPreview && isAuthenticated ? (
+                        {isCompressing && isAuthenticated ? (
+                          <div className="rounded-[2rem] border border-accent/30 bg-white p-6 shadow-md space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-accent">
+                                  WebCodecs 720p Auto Compression
+                                </p>
+                                <p className="text-sm font-bold text-ink mt-0.5 break-all">{compressionFileName}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  compressAbortRef.current?.abort();
+                                  setIsCompressing(false);
+                                  setCompressionProgress(0);
+                                  toast.info('已取消影片壓縮');
+                                }}
+                                className="rounded-full border border-ink/15 px-3.5 py-1.5 text-[11px] font-bold text-ink hover:border-red-400 hover:text-red-500 transition-colors"
+                              >
+                                取消
+                              </button>
+                            </div>
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-xs font-bold text-ink">
+                                <span>{compressionStage}</span>
+                                <span className="font-mono text-accent">{compressionProgress}%</span>
+                              </div>
+                              <div className="h-2 overflow-hidden rounded-full bg-ink/10">
+                                <div
+                                  className="h-full rounded-full bg-accent transition-all duration-150"
+                                  style={{ width: `${compressionProgress}%` }}
+                                />
+                              </div>
+                              <p className="text-[11px] text-ink/55">
+                                壓縮為 720p H.264 MP4 可大幅加速上傳與跨瀏覽器回放，且不影響 640×640 YOLOv11 模型偵測準確度。
+                              </p>
+                            </div>
+                          </div>
+                        ) : videoPreview && isAuthenticated ? (
                           <KinematicProfilerPanel
                             videoUrl={videoPreview}
                             onProfileChange={setKinematicProfileA}
@@ -2596,11 +2715,12 @@ function AppContent() {
                             isUploading={isUploading}
                             uploadProgress={uploadProgress}
                             uploadComplete={Boolean(!isUploading && videoUrl)}
+                            compressionSummary={compressionSummary}
                           />
                         ) : (
                           <div
                             onClick={() => {
-                              if (isAuthenticated && !videoPreview) {
+                              if (isAuthenticated && !videoPreview && !isCompressing) {
                                 fileInputRef.current?.click();
                               }
                             }}
@@ -2613,14 +2733,16 @@ function AppContent() {
                           >
                             <Upload className="w-8 h-8 text-accent opacity-50" />
                             <p className="text-xs font-bold uppercase tracking-widest opacity-50 mt-2 px-4 text-center">選擇游泳影片</p>
-                            <p className="mt-1 px-4 text-center text-[10px] font-medium text-ink/40">MP4 / MOV / WebM（建議 200MB 以內）</p>
+                            <p className="mt-1 px-4 text-center text-[10px] font-medium text-ink/40">
+                              MP4 / MOV / WebM（最大 1.5GB；超過 50MB 或 .MOV 自動轉檔壓縮為 720p MP4）
+                            </p>
                           </div>
                         )}
                         <input
                           type="file"
                           ref={fileInputRef}
                           onChange={handleFileChange}
-                          accept="video/mp4,video/quicktime,video/webm,video/*"
+                          accept="video/mp4,video/quicktime,video/webm,.mov,.mp4,.webm,.m4v,video/*"
                           disabled={!isAuthenticated}
                           className="hidden"
                         />
@@ -2867,15 +2989,19 @@ function AppContent() {
                   ) : (
                     <button 
                       onClick={handleAnalyze}
-                      disabled={!isAuthenticated || (mode === 'A' && isDetectingYolo)}
+                      disabled={!isAuthenticated || (mode === 'A' && (isCompressing || isDetectingYolo))}
                       className={cn(
                         "w-full text-white py-6 rounded-full font-bold uppercase tracking-[0.3em] flex items-center justify-center gap-4",
-                        isAuthenticated && !(mode === 'A' && isDetectingYolo)
+                        isAuthenticated && !(mode === 'A' && (isCompressing || isDetectingYolo))
                           ? "bg-[#2D3047] hover:bg-[#93B7BE] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg active:scale-95 shadow-lg shadow-ink/20"
                           : "bg-gray-400 opacity-50 cursor-not-allowed"
                       )}
                     >
-                      {mode === 'A' && isDetectingYolo ? 'YOLOv11 量化偵測計算中...' : 'Start AI Analysis'}
+                      {mode === 'A' && isCompressing
+                        ? '720p 影片壓縮轉檔中...'
+                        : mode === 'A' && isDetectingYolo
+                          ? 'YOLOv11 量化偵測計算中...'
+                          : 'Start AI Analysis'}
                     </button>
                   )}
                 </div>

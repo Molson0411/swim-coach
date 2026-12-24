@@ -1074,3 +1074,13 @@ npm.cmd run lint
 - **驗證結果**：`npm.cmd run lint`、API `tsc --noEmit`、`npx.cmd tsx test-kinematics.ts`（**7/7 通過**，Japan Open 跟拍模擬 `startDist=5.96m, mean=1.93m/s, peak=2.18m/s`）與 `npm.cmd run build` 皆通過。
 - **主目標覆蓋率排序優化**（`src/services/yolo11Detector.ts`）：提升最小偵測幀數門檻並加入全片覆蓋率（`globalCoverage`）與時間跨度（`spanCoverage`）權重，確保主目標自動鎖定完整趟次泳者而非末段短暫片段。
 - **長影片（60s+）有效取樣率校正與 `100m` 預設距**（`src/services/yolo11Detector.ts`、`src/components/KinematicProfilerPanel.tsx`）：改用實際有效取樣率 `effectiveFps = (frameTimes.length - 1) / spanSec` 計算插值門檻與動態最大斷軌容許間隔，避免長距離 100m 影片於相鄰取樣幀間誤觸發線性插值；並於介面補上 `100m` 距離快捷鈕。
+
+## 2026-12-24 瀏覽器端 WebCodecs 720p 自動壓縮轉檔（解決 >200MB 與 4K MOV 上傳限制）
+
+- **選檔門檻放寬至 1.5GB**（`src/App.tsx`、`src/services/videoCompressor.ts`）：移除原有 200MB 前端選檔硬限制（原為舊版後端上傳 Gemini 之瓶頸；現行架構已改於瀏覽器本地跑 YOLOv11 並僅傳送量化數據給 `/api/analyze`）。
+- **瀏覽器內自動 720p MP4 壓縮管線**（`src/services/videoCompressor.ts`）：
+  - 凡影片大於 `50MB` 或副檔名／MIME 為 `.MOV`（`video/quicktime`），優先採用 **`mediabunny`（WebCodecs API 硬體加速解碼／H.264 編碼）**，於瀏覽器內轉為 `720p 30fps H.264 MP4`（約 3.5 Mbps）；若原始音軌為 iPhone `apple_apac` 等瀏覽器無法轉碼格式則自動略過音軌確保視訊成功輸出。
+  - 若瀏覽器不支援 WebCodecs，自動降級為 `<canvas> + MediaRecorder` 720p 轉檔備援；若兩者皆無法解碼但原檔 `<= 1GB`，亦允許改用原檔直接分析與上傳（對齊 `api/files/start-upload.ts` 1GB Signed URL 上限）。
+  - 免設定 `COOP / COEP` 標頭，不影響 Firebase Google 彈窗登入流程。
+- **介面整合**（`src/App.tsx`、`src/components/KinematicProfilerPanel.tsx`）：新增即時壓縮進度卡片與取消鈕，壓縮完成後顯示節省比例膠囊徽章，並立即對產出的 720p MP4 執行 YOLOv11 本地掃描與背景 Firebase Storage 上傳。
+- **驗證結果**：`npm.cmd run lint`、API `tsc --noEmit`、`npx.cmd tsx test-kinematics.ts`（8/8 通過）與 `npm.cmd run build` 皆通過。

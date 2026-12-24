@@ -32,6 +32,7 @@ interface KinematicProfilerPanelProps {
   isUploading?: boolean;
   uploadProgress?: number;
   uploadComplete?: boolean;
+  compressionSummary?: string | null;
 }
 
 function findBoxAtTime(boxes: TrackedBoxSample[], t: number, maxDeltaSec = 0.6): TrackedBoxSample | null {
@@ -56,6 +57,7 @@ export function KinematicProfilerPanel({
   isUploading = false,
   uploadProgress = 0,
   uploadComplete = false,
+  compressionSummary = null,
 }: KinematicProfilerPanelProps) {
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
@@ -416,8 +418,15 @@ export function KinematicProfilerPanel({
           </div>
         )}
         {!isUploading && uploadComplete && (
-          <div className="pointer-events-none absolute top-4 left-4 rounded-full bg-[#2D3047]/90 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-white shadow-lg">
-            Upload Complete
+          <div className="pointer-events-none absolute top-4 left-4 flex flex-wrap items-center gap-2">
+            <div className="rounded-full bg-[#2D3047]/90 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-white shadow-lg">
+              Upload Complete
+            </div>
+            {compressionSummary && (
+              <div className="rounded-full bg-emerald-600/90 px-3.5 py-1.5 text-[10px] font-bold tracking-wide text-white shadow-lg">
+                {compressionSummary}
+              </div>
+            )}
           </div>
         )}
         <svg
